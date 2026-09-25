@@ -44,20 +44,25 @@ const (
 	promptCorrect
 	promptSearch
 	promptAdhoc
+	promptRegenConfirm
 )
 
 type storedMsg struct {
-	ID        string
-	Body      string
-	Out       bool
-	Nick      string
-	Carbon    bool
-	History   bool
-	IsMe      bool
-	IsURL     bool
-	Receipt   string
-	Displayed bool
-	Time      time.Time
+	ID            string
+	Body          string
+	Out           bool
+	Nick          string
+	Carbon        bool
+	History       bool
+	IsMe          bool
+	IsURL         bool
+	Receipt       string
+	Displayed     bool
+	Time          time.Time
+	Encrypted     bool
+	Decrypted     bool
+	Undecryptable bool
+	PlaintextHint bool
 }
 
 // Model is the root Bubble Tea model.
@@ -145,6 +150,7 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 		promptIn:      pr,
 		store:         store,
 	}
+	m.client.SetOMEMOEnabled(cfg.Features.OMEMO)
 	m.registerCommands()
 	m.paletteItems = m.registry.All()
 	return m
@@ -177,6 +183,12 @@ func (m *Model) registerCommands() {
 		{ID: "run-adhoc", Title: "Run Ad-Hoc Command", Description: "Execute ad-hoc command (node on domain)", Category: "XEP"},
 		{ID: "fetch-avatar", Title: "Fetch Avatar", Description: "Download vcard photo for active contact", Category: "Chat"},
 		{ID: "view-avatar", Title: "View Avatar Path", Description: "Show cached avatar path for active contact", Category: "Chat"},
+		{ID: "omemo-fingerprint", Title: "Show Fingerprints", Description: "Local + active contact OMEMO fingerprints", Category: "Crypto"},
+		{ID: "omemo-verify", Title: "Verify Contact", Description: "Mark active contact identity as trusted", Category: "Crypto"},
+		{ID: "omemo-distrust", Title: "Distrust Contact", Description: "Mark active contact identity as untrusted", Category: "Crypto"},
+		{ID: "omemo-devices", Title: "List Devices", Description: "List OMEMO devices for active contact", Category: "Crypto"},
+		{ID: "omemo-require", Title: "Toggle OMEMO Required", Description: "Refuse plaintext for active contact", Category: "Crypto"},
+		{ID: "omemo-regenerate", Title: "Regenerate Keys", Description: "Rotate local OMEMO identity (destructive)", Category: "Crypto"},
 	}
 	for _, c := range cmds {
 		m.registry.Register(c)
@@ -428,6 +440,18 @@ func (m Model) finishPrompt(kind promptKind, val string) (tea.Model, tea.Cmd) {
 			}
 			return doneMsg{ok: msg}
 		}
+	case promptRegenConfirm:
+		if strings.ToLower(val) != "yes" {
+			m.status = "key regenerate cancelled"
+			return m, nil
+		}
+		return m, func() tea.Msg {
+			err := client.OMEMORegenerateKeys(ctx)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "omemo keys regenerated"}
+		}
 	}
 	return m, nil
 }
@@ -651,6 +675,14 @@ func (m *Model) refreshChat() {
 
 func (m Model) formatMsg(msg storedMsg) string {
 	ts := msg.Time.Format("15:04")
+	enc := ""
+	if msg.Undecryptable {
+		enc = "⚠ "
+	} else if msg.Encrypted && msg.Decrypted {
+		enc = "🔒 "
+	} else if msg.PlaintextHint {
+		enc = "🔓 "
+	}
 	if msg.IsMe {
 		nick := msg.Nick
 		if nick == "" {
@@ -662,7 +694,7 @@ func (m Model) formatMsg(msg storedMsg) string {
 		}
 		action := strings.TrimPrefix(msg.Body, "/me ")
 		colored := lipgloss.NewStyle().Foreground(ui.NickColor(nick)).Render(nick)
-		return fmt.Sprintf("%s * %s %s", ts, colored, action)
+		return fmt.Sprintf("%s %s* %s %s", ts, enc, colored, action)
 	}
 	prefix := "←"
 	if msg.Out {
@@ -690,10 +722,10 @@ func (m Model) formatMsg(msg storedMsg) string {
 	body := msg.Body
 	if msg.IsURL {
 		body = "[link] " + body
-	} else {
+	} else if !msg.Undecryptable {
 		body = ui.StyleMessage(body, m.cfg.UI.MessageStyle)
 	}
-	return fmt.Sprintf("%s %s %s%s%s", ts, prefix, who, body, suffix)
+	return fmt.Sprintf("%s %s%s %s%s%s", ts, enc, prefix, who, body, suffix)
 }
 
 func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
@@ -810,6 +842,8 @@ func (m *Model) storeMessage(chat xmppclient.ChatMessage) {
 		ID: chat.ID, Body: chat.Body, Out: chat.Out, Nick: chat.Nick,
 		Carbon: chat.Carbon, History: chat.IsHistory, IsMe: chat.IsMe, IsURL: chat.IsURL,
 		Receipt: chat.Receipt, Time: chat.Time,
+		Encrypted: chat.Encrypted, Decrypted: chat.Decrypted,
+		Undecryptable: chat.Undecryptable, PlaintextHint: chat.PlaintextHint,
 	}
 	if sm.Time.IsZero() {
 		sm.Time = time.Now()
@@ -1148,6 +1182,102 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		}
 		m.status = "avatar: " + path
 		return m, nil
+	case "omemo-fingerprint":
+		if !m.client.OMEMOEnabled() {
+			m.status = "omemo disabled — set features.omemo=true"
+			return m, nil
+		}
+		client, ctx, active := m.client, m.ctx, m.activeJID
+		return m, func() tea.Msg {
+			local, err := client.OMEMOLocalFingerprint(ctx)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			msg := "local: " + local
+			if active != "" {
+				fp, err := client.OMEMOContactFingerprint(ctx, active, 0)
+				if err != nil {
+					msg += " | peer: " + err.Error()
+				} else {
+					msg += " | peer: " + fp
+				}
+			}
+			return doneMsg{ok: msg}
+		}
+	case "omemo-verify":
+		if m.activeJID == "" || !m.client.OMEMOEnabled() {
+			m.status = "select contact (omemo on)"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.OMEMOSetTrust(ctx, jid, 0, true)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "verified " + jid}
+		}
+	case "omemo-distrust":
+		if m.activeJID == "" || !m.client.OMEMOEnabled() {
+			m.status = "select contact (omemo on)"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.OMEMOSetTrust(ctx, jid, 0, false)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "distrusted " + jid}
+		}
+	case "omemo-devices":
+		if m.activeJID == "" || !m.client.OMEMOEnabled() {
+			m.status = "select contact (omemo on)"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			ids, err := client.OMEMOListDevices(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			if len(ids) == 0 {
+				return doneMsg{ok: "no devices for " + jid}
+			}
+			parts := make([]string, len(ids))
+			for i, id := range ids {
+				parts[i] = fmt.Sprintf("%d", id)
+			}
+			return doneMsg{ok: "devices: " + strings.Join(parts, ", ")}
+		}
+	case "omemo-require":
+		if m.activeJID == "" || !m.client.OMEMOEnabled() {
+			m.status = "select contact (omemo on)"
+			return m, nil
+		}
+		jid := m.activeJID
+		next := !m.client.OMEMOIsRequired(jid)
+		if err := m.client.OMEMOSetRequired(jid, next); err != nil {
+			m.status = err.Error()
+			return m, nil
+		}
+		if next {
+			m.status = "omemo required for " + jid
+		} else {
+			m.status = "omemo optional for " + jid
+		}
+		return m, nil
+	case "omemo-regenerate":
+		if !m.client.OMEMOEnabled() {
+			m.status = "omemo disabled"
+			return m, nil
+		}
+		m.prompt = promptRegenConfirm
+		m.promptHint = "type yes to regenerate OMEMO keys"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.SetValue("")
+		m.promptIn.Focus()
+		return m, textinput.Blink
 	}
 	m.status = "unknown command: " + id
 	return m, nil
@@ -1308,9 +1438,13 @@ func (m Model) viewMain() string {
 	if m.connected {
 		conn, connColor = "online", m.theme.RosterActive
 	}
+	crypto := ""
+	if m.client.OMEMOEnabled() {
+		crypto = " │ 🔒omemo"
+	}
 	status := lipgloss.NewStyle().Width(m.width).Background(m.theme.StatusBG).Foreground(m.theme.StatusFG).
-		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s",
-			lipgloss.NewStyle().Foreground(connColor).Render(conn), m.status, shortFocus(m.focus)))
+		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s%s",
+			lipgloss.NewStyle().Foreground(connColor).Render(conn), m.status, shortFocus(m.focus), crypto))
 	return lipgloss.JoinVertical(lipgloss.Left, body, status)
 }
 
@@ -1414,7 +1548,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 2)
+	text := `NuriX Help (Phase 3)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1425,12 +1559,11 @@ e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
-Palette: Connect, Reconnect, Join/Leave Room,
-Bookmarks, History, Upload, Block, Search,
-Ad-Hoc, Avatar, Correct, Mark Displayed
+Palette: Connect, Bookmarks, Search, Ad-Hoc,
+Avatar, Crypto (OMEMO fingerprints / trust)
 
-Styled *bold* _italic_ and colored nicks
-Auto-reconnect after unexpected disconnect
+🔒 encrypted   🔓 plaintext fallback   ⚠ undecryptable
+features.omemo=true enables OMEMO 2 (1:1)
 Password: prompt or NURIX_PASSWORD`
 	return box.Render(text)
 }

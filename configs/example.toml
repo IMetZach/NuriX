@@ -18,7 +18,7 @@ resource = "nurix"
 priority = 5
 
 [features]
-omemo = false
+omemo = true
 http_upload = true
 mam = true
 carbons = true

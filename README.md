@@ -4,7 +4,7 @@
 
 A modern XMPP (Jabber) terminal client written in pure Go. Part of the [NuriNet](https://gitlab.com/nurinet) suite.
 
-## Features (Phase 2)
+## Features (Phase 3)
 
 - Bubble Tea TUI: roster (+ rooms), chat buffer, status bar
 - VSCode-style Command Palette (`Ctrl+P`)
@@ -13,6 +13,7 @@ A modern XMPP (Jabber) terminal client written in pure Go. Part of the [NuriNet]
 - MUC join/leave, invites, subjects; PEP bookmarks + auto-join
 - Message styling (XEP-0393) and consistent nick colors (XEP-0392)
 - Ad-hoc commands, vcard avatar cache, local SQLite search
+- **OMEMO 2 (XEP-0384) for 1:1** — fingerprints, trust, auto-encrypt when enabled
 - MAM history fetch, HTTP file upload, blocking
 - Keepalive ping + auto-reconnect backoff; software version + entity time
 
@@ -42,12 +43,6 @@ Shared NuriNet themes may live in `~/.config/nuri/themes/`.
 - Default theme: `monokai-neon`
 - Suite docs: naming bible (suite-level)
 
-## Module
+## License note
 
-```
-gitlab.com/nurinet/nurix
-```
-
-## License
-
-TBD
+OMEMO uses `github.com/jim-ww/omemo-go` (GPL-3.0-or-later). Distributing nurix binaries that link this package requires GPL-compatible licensing for the combined work.

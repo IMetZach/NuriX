@@ -45,6 +45,19 @@ Living list of XMPP extensions. Update as features land.
 
 Local SQLite message store + search under `$XDG_CACHE_HOME/nurix/messages.db`. Auto-reconnect with exponential backoff after unexpected disconnect.
 
+## Phase 3 (Encryption)
+
+| Spec | Status | Notes |
+|------|--------|-------|
+| [XEP-0384](https://xmpp.org/extensions/xep-0384.html) OMEMO Encryption | yes | OMEMO 2, 1:1 only; `omemo-go` + mellium PEP |
+| [XEP-0380](https://xmpp.org/extensions/xep-0380.html) Explicit Message Encryption | yes | EME hint on OMEMO stanzas |
+| [XEP-0420](https://xmpp.org/extensions/xep-0420.html) Stanza Content Encryption | yes | SCE envelope around plaintext body |
+| [XEP-0373](https://xmpp.org/extensions/xep-0373.html) OpenPGP for XMPP | later | Phase 3b |
+| [XEP-0374](https://xmpp.org/extensions/xep-0374.html) OX Instant Messaging | later | Phase 3b |
+| [XEP-0027](https://xmpp.org/extensions/xep-0027.html) Current Jabber OpenPGP Usage | later | Legacy |
+
+OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. Enable with `[features] omemo = true`. Trust via Command Palette (TOFU on first use; verify/distrust).
+
 ## Later
 
-See `xmpp-tui-client-plan.md` for Phase 3+ (OMEMO, OX, etc.).
+See `xmpp-tui-client-plan.md` for OX/PGP and MUC OMEMO.

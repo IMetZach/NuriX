@@ -5,7 +5,7 @@
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — separate repos under https://gitlab.com/nurinet
-- **Scope now:** Phase 2 (bookmarks, styling, nick colors, ad-hoc, avatars, SQLite, reconnect)
+- **Scope now:** Phase 3 (OMEMO 2 1:1 encryption, trust UI)
 
 ## Conventions
 

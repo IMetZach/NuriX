@@ -65,6 +65,12 @@ type ChatMessage struct {
 	Time      time.Time
 	Receipt   string // "", "requested", "received"
 	Displayed bool
+
+	// Encryption (OMEMO)
+	Encrypted     bool // ciphertext was OMEMO
+	Decrypted     bool // successfully decrypted
+	Undecryptable bool // OMEMO present but decrypt failed
+	PlaintextHint bool // sent/received as cleartext while OMEMO preferred
 }
 
 // ChatStateEvent reports peer composing/paused/active.

@@ -229,8 +229,8 @@ nurix/                              # Repository / module root
 - [x] Local message storage / search
 
 ### Phase 3 – Encryption
-- [ ] OMEMO integration (start with 1:1)
-- [ ] Trust UI in Command Palette / dedicated view
+- [x] OMEMO integration (start with 1:1)
+- [x] Trust UI in Command Palette / dedicated view
 - [ ] OX / PGP as secondary options
 
 ### Continuous

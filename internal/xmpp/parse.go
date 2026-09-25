@@ -6,10 +6,13 @@ import (
 	"strings"
 	"time"
 
+	omemolib "github.com/jim-ww/omemo-go"
 	"mellium.im/xmlstream"
 	"mellium.im/xmpp/delay"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
+
+	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
 )
 
 const (
@@ -30,6 +33,13 @@ type parsedPayload struct {
 	DisplayedID       string
 	Markable          bool
 	Delay             time.Time
+	OMEMOEncrypted    *omemoPayload
+}
+
+type omemoPayload struct {
+	SID     uint32
+	Keys    map[string][]omemolib.RecipientKey
+	Payload []byte
 }
 
 func parseMessageChildren(t xml.TokenReader) parsedPayload {
@@ -85,6 +95,11 @@ func parseMessageChildren(t xml.TokenReader) parsedPayload {
 			var del delay.Delay
 			if err := d.DecodeElement(&del, &start); err == nil {
 				p.Delay = del.Time
+			}
+		case start.Name.Space == nxomemo.NS && start.Name.Local == "encrypted":
+			sid, keys, payload, err := nxomemo.ParseEncryptedStart(d, start)
+			if err == nil {
+				p.OMEMOEncrypted = &omemoPayload{SID: sid, Keys: keys, Payload: payload}
 			}
 		default:
 			_ = d.Skip()

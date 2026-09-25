@@ -35,6 +35,7 @@ import (
 	"mellium.im/xmpp/xtime"
 
 	"gitlab.com/nurinet/nurix/internal/storage"
+	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
 )
 
 // Client wraps a mellium XMPP session for Phase 1.
@@ -58,6 +59,9 @@ type Client struct {
 	uploadJID   jid.JID
 	keepalive   *time.Ticker
 	pendingBody map[string]string // msg ID -> body (for corrections)
+
+	omemoWanted bool
+	omemo       *nxomemo.Service
 }
 
 // New creates a client.
@@ -188,6 +192,8 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
 		mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
 		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
+		mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
 		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
 		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
 		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
@@ -236,6 +242,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	c.startKeepalive(ctx)
 	c.emit(Event{Type: EventConnected, Message: "connected as " + session.LocalAddr().String()})
 	go c.AutoJoinBookmarks(ctx)
+	go c.setupOMEMO(ctx)
 	return nil
 }
 
@@ -388,7 +395,14 @@ func (c *Client) handleInvite(inv muc.Invitation) {
 
 func (c *Client) handleCarbon(msg stanza.Message, sent bool, inner xml.TokenReader) error {
 	innerMsg, payload, err := decodeInnerMessage(inner)
-	if err != nil || payload.Body == "" {
+	if err != nil {
+		return nil
+	}
+	if payload.OMEMOEncrypted != nil {
+		c.deliverOMEMO(innerMsg, payload.OMEMOEncrypted.SID, payload.OMEMOEncrypted.Keys, payload.OMEMOEncrypted.Payload, true)
+		return nil
+	}
+	if payload.Body == "" || isOMEMOFallbackBody(payload.Body) {
 		return nil
 	}
 	cm := c.chatFrom(innerMsg, payload, sent)
@@ -412,6 +426,10 @@ func (c *Client) handleBodyMessage(msg stanza.Message, t xmlstream.TokenReadEnco
 	_ = xml.NewTokenDecoder(t).DecodeElement(&b, &start)
 	body := strings.TrimSpace(b.Data)
 	if body == "" {
+		return nil
+	}
+	if isOMEMOFallbackBody(body) {
+		// Real content arrives via encrypted handler; skip plaintext hint.
 		return nil
 	}
 	if msg.ID != "" {
@@ -619,6 +637,11 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 	c.mu.Lock()
 	session := c.session
 	_, isRoom := c.rooms[convJID]
+	omemoOn := c.omemo != nil && c.omemo.Enabled()
+	omemoStore := (*storage.OmemoStore)(nil)
+	if c.omemo != nil {
+		omemoStore = c.omemo.Store()
+	}
 	c.mu.Unlock()
 	if session == nil {
 		return fmt.Errorf("not connected")
@@ -627,6 +650,23 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 	if err != nil {
 		return err
 	}
+	bare := to.Bare().String()
+
+	if !isRoom && omemoOn {
+		required := omemoStore != nil && omemoStore.OMEMORequired(bare)
+		if err := c.sendOMEMOChat(ctx, session, bare, body); err != nil {
+			if required {
+				return fmt.Errorf("omemo required: %w", err)
+			}
+			c.emit(Event{Type: EventStatus, Message: "omemo encrypt failed — sending plaintext"})
+			// fall through to plaintext
+		} else {
+			return nil
+		}
+	} else if !isRoom && omemoStore != nil && omemoStore.OMEMORequired(bare) {
+		return fmt.Errorf("omemo required for %s but omemo unavailable", bare)
+	}
+
 	id := randomID()
 	msgType := stanza.ChatMessage
 	if isRoom {
@@ -650,6 +690,7 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 		ID: id, ConvJID: to.Bare().String(), From: session.LocalAddr().Bare().String(),
 		To: to.Bare().String(), Body: body, Out: true, IsMUC: isRoom,
 		IsMe: isMeCommand(body), IsURL: isHTTPURL(body), Time: time.Now(), Receipt: "requested",
+		PlaintextHint: omemoOn && !isRoom,
 	}
 	if isRoom {
 		cm.Nick = session.LocalAddr().Resourcepart()
@@ -1027,6 +1068,7 @@ func (c *Client) Disconnect() error {
 	cancel := c.cancel
 	c.session = nil
 	c.cancel = nil
+	c.omemo = nil
 	c.rooms = make(map[string]*muc.Channel)
 	c.mu.Unlock()
 	if cancel != nil {
