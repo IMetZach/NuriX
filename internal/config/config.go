@@ -41,6 +41,7 @@ type Account struct {
 
 type Features struct {
 	OMEMO      bool `koanf:"omemo"`
+	OX         bool `koanf:"ox"`
 	HTTPUpload bool `koanf:"http_upload"`
 	MAM        bool `koanf:"mam"`
 }

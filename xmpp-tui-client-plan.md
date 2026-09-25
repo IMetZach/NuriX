@@ -231,7 +231,13 @@ nurix/                              # Repository / module root
 ### Phase 3 – Encryption
 - [x] OMEMO integration (start with 1:1)
 - [x] Trust UI in Command Palette / dedicated view
-- [ ] OX / PGP as secondary options
+- [x] OX / PGP as secondary options
+
+### Phase 4 – Crypto completion & compliance
+- [x] OMEMO MUC (non-anonymous rooms)
+- [x] Entity Capabilities (XEP-0115)
+- [x] MUC MAM history
+- [x] MUC Self-Ping (XEP-0410)
 
 ### Continuous
 - [ ] Document every supported XEP in `docs/xeps.md`

@@ -117,15 +117,56 @@ func (s *Service) publishOwnDevices(ctx context.Context) error {
 
 // Encrypt produces wire-ready grouped keys + payload ciphertext for a 1:1 body.
 func (s *Service) Encrypt(ctx context.Context, peerBare, body string) (sid uint32, keysByJID map[string][]omemo.RecipientKey, payload []byte, deviceErrs []omemo.DeviceError, err error) {
+	return s.EncryptTo(ctx, []string{peerBare}, body)
+}
+
+// EncryptTo encrypts plaintext for every device of the given bare JIDs (OMEMO MUC fan-out).
+func (s *Service) EncryptTo(ctx context.Context, peers []string, body string) (sid uint32, keysByJID map[string][]omemo.RecipientKey, payload []byte, deviceErrs []omemo.DeviceError, err error) {
 	if !s.Enabled() {
 		return 0, nil, nil, nil, fmt.Errorf("omemo not enabled")
 	}
+	if len(peers) == 0 {
+		return 0, nil, nil, nil, fmt.Errorf("no recipients")
+	}
+	devToJID := map[omemo.DeviceID]string{}
+	var allIDs []omemo.DeviceID
+	seen := map[omemo.DeviceID]bool{}
+	for _, p := range peers {
+		_ = s.mgr.SyncDevices(ctx, p)
+		ids, err := s.store.Devices(ctx, p)
+		if err != nil {
+			continue
+		}
+		for _, id := range ids {
+			devToJID[id] = p
+			if !seen[id] {
+				seen[id] = true
+				allIDs = append(allIDs, id)
+			}
+		}
+	}
+	if len(allIDs) == 0 {
+		return 0, nil, nil, nil, fmt.Errorf("no OMEMO devices for occupants")
+	}
+	primary := peers[0]
+	orig, _ := s.store.Devices(ctx, primary)
+	_ = s.store.SetDevices(ctx, primary, allIDs)
+	defer func() { _ = s.store.SetDevices(ctx, primary, orig) }()
+
 	plain := WrapSCE(body)
-	msg, deviceErrs, err := s.mgr.EncryptMessage(ctx, peerBare, plain)
+	msg, deviceErrs, err := s.mgr.EncryptMessage(ctx, primary, plain)
 	if err != nil {
 		return 0, nil, nil, deviceErrs, err
 	}
-	keysByJID = s.groupKeys(ctx, peerBare, msg.Keys)
+	own := s.mgr.LocalDevice().JID
+	keysByJID = make(map[string][]omemo.RecipientKey)
+	for _, k := range msg.Keys {
+		jid := devToJID[k.Device]
+		if jid == "" {
+			jid = own
+		}
+		keysByJID[jid] = append(keysByJID[jid], k)
+	}
 	return uint32(msg.Sender.ID), keysByJID, msg.Payload, deviceErrs, nil
 }
 

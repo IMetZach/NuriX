@@ -5,7 +5,7 @@
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — separate repos under https://gitlab.com/nurinet
-- **Scope now:** Phase 3 (OMEMO 2 1:1 encryption, trust UI)
+- **Scope now:** Phase 4 (OX, OMEMO MUC, entity caps, MUC MAM/self-ping)
 
 ## Conventions
 

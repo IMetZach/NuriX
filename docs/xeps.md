@@ -49,15 +49,23 @@ Local SQLite message store + search under `$XDG_CACHE_HOME/nurix/messages.db`. A
 
 | Spec | Status | Notes |
 |------|--------|-------|
-| [XEP-0384](https://xmpp.org/extensions/xep-0384.html) OMEMO Encryption | yes | OMEMO 2, 1:1 only; `omemo-go` + mellium PEP |
-| [XEP-0380](https://xmpp.org/extensions/xep-0380.html) Explicit Message Encryption | yes | EME hint on OMEMO stanzas |
+| [XEP-0384](https://xmpp.org/extensions/xep-0384.html) OMEMO Encryption | yes | OMEMO 2; 1:1 + non-anonymous MUC |
+| [XEP-0380](https://xmpp.org/extensions/xep-0380.html) Explicit Message Encryption | yes | EME hint on OMEMO/OX stanzas |
 | [XEP-0420](https://xmpp.org/extensions/xep-0420.html) Stanza Content Encryption | yes | SCE envelope around plaintext body |
-| [XEP-0373](https://xmpp.org/extensions/xep-0373.html) OpenPGP for XMPP | later | Phase 3b |
-| [XEP-0374](https://xmpp.org/extensions/xep-0374.html) OX Instant Messaging | later | Phase 3b |
+| [XEP-0373](https://xmpp.org/extensions/xep-0373.html) OpenPGP for XMPP | yes | Key publish/fetch via PEP |
+| [XEP-0374](https://xmpp.org/extensions/xep-0374.html) OX Instant Messaging | yes | 1:1 signcrypt; secondary to OMEMO |
 | [XEP-0027](https://xmpp.org/extensions/xep-0027.html) Current Jabber OpenPGP Usage | later | Legacy |
 
-OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. Enable with `[features] omemo = true`. Trust via Command Palette (TOFU on first use; verify/distrust).
+OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME/nurix/ox/`. Enable with `[features] omemo = true` / `ox = true`.
+
+## Phase 4 (Compliance polish)
+
+| Spec | Status | Notes |
+|------|--------|-------|
+| [XEP-0115](https://xmpp.org/extensions/xep-0115.html) Entity Capabilities | yes | Caps in presence + disco#info |
+| [XEP-0313](https://xmpp.org/extensions/xep-0313.html) MAM (MUC) | yes | Fetch History targets room archive |
+| [XEP-0410](https://xmpp.org/extensions/xep-0410.html) MUC Self-Ping | yes | Periodic ping; status on failure |
 
 ## Later
 
-See `xmpp-tui-client-plan.md` for OX/PGP and MUC OMEMO.
+See `xmpp-tui-client-plan.md` for Stream Management, IBB, Jingle, etc.

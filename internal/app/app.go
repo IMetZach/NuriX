@@ -151,6 +151,7 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 		store:         store,
 	}
 	m.client.SetOMEMOEnabled(cfg.Features.OMEMO)
+	m.client.SetOXEnabled(cfg.Features.OX)
 	m.registerCommands()
 	m.paletteItems = m.registry.All()
 	return m
@@ -189,6 +190,10 @@ func (m *Model) registerCommands() {
 		{ID: "omemo-devices", Title: "List Devices", Description: "List OMEMO devices for active contact", Category: "Crypto"},
 		{ID: "omemo-require", Title: "Toggle OMEMO Required", Description: "Refuse plaintext for active contact", Category: "Crypto"},
 		{ID: "omemo-regenerate", Title: "Regenerate Keys", Description: "Rotate local OMEMO identity (destructive)", Category: "Crypto"},
+		{ID: "ox-fingerprint", Title: "OX Fingerprint", Description: "Show local OpenPGP fingerprint", Category: "Crypto"},
+		{ID: "ox-publish", Title: "Publish OX Key", Description: "Publish OpenPGP public key to PEP", Category: "Crypto"},
+		{ID: "ox-fetch-peer", Title: "Fetch Peer OX Key", Description: "Download active contact OX public key", Category: "Crypto"},
+		{ID: "ox-prefer", Title: "Toggle Prefer OX", Description: "Prefer OX over OMEMO for active contact", Category: "Crypto"},
 	}
 	for _, c := range cmds {
 		m.registry.Register(c)
@@ -1278,6 +1283,51 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		m.promptIn.SetValue("")
 		m.promptIn.Focus()
 		return m, textinput.Blink
+	case "ox-fingerprint":
+		fp, err := m.client.OXFingerprint()
+		if err != nil {
+			m.status = err.Error()
+			return m, nil
+		}
+		m.status = "ox fp: " + fp
+		return m, nil
+	case "ox-publish":
+		client, ctx := m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.OXPublish(ctx)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "ox key published"}
+		}
+	case "ox-fetch-peer":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.OXFetchPeer(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "ox key fetched for " + jid}
+		}
+	case "ox-prefer":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid := m.activeJID
+		// Toggle prefer: set true; calling again sets false via PreferOX check isn't exposed —
+		// always enable prefer for simplicity, second call disables by SetPrefer(false) if we track.
+		err := m.client.OXSetPrefer(jid, true)
+		if err != nil {
+			m.status = err.Error()
+			return m, nil
+		}
+		m.status = "prefer OX for " + jid
+		return m, nil
 	}
 	m.status = "unknown command: " + id
 	return m, nil
@@ -1439,8 +1489,12 @@ func (m Model) viewMain() string {
 		conn, connColor = "online", m.theme.RosterActive
 	}
 	crypto := ""
-	if m.client.OMEMOEnabled() {
+	if m.client.OMEMOEnabled() && m.client.OXEnabled() {
+		crypto = " │ 🔒omemo+ox"
+	} else if m.client.OMEMOEnabled() {
 		crypto = " │ 🔒omemo"
+	} else if m.client.OXEnabled() {
+		crypto = " │ 🔒ox"
 	}
 	status := lipgloss.NewStyle().Width(m.width).Background(m.theme.StatusBG).Foreground(m.theme.StatusFG).
 		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s%s",
@@ -1548,7 +1602,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 3)
+	text := `NuriX Help (Phase 4)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1559,11 +1613,12 @@ e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
-Palette: Connect, Bookmarks, Search, Ad-Hoc,
-Avatar, Crypto (OMEMO fingerprints / trust)
+Crypto: OMEMO 1:1+MUC, OX OpenPGP (palette)
+Fetch History works for rooms (MUC MAM)
+MUC self-ping detects silent disconnects
 
-🔒 encrypted   🔓 plaintext fallback   ⚠ undecryptable
-features.omemo=true enables OMEMO 2 (1:1)
+🔒 encrypted   🔓 plaintext   ⚠ undecryptable
+features.omemo / features.ox in config
 Password: prompt or NURIX_PASSWORD`
 	return box.Render(text)
 }

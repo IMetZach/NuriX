@@ -36,6 +36,7 @@ import (
 
 	"gitlab.com/nurinet/nurix/internal/storage"
 	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
+	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
 )
 
 // Client wraps a mellium XMPP session for Phase 1.
@@ -62,6 +63,9 @@ type Client struct {
 
 	omemoWanted bool
 	omemo       *nxomemo.Service
+	oxWanted    bool
+	oxStore     *ox.Store
+	occupants   map[string]map[string]string // room bare -> nick -> real bare JID
 }
 
 // New creates a client.
@@ -158,51 +162,54 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 
 	m := mux.New(
 		stanza.NSClient,
-		ping.Handle(),
-		version.Handle(version.Query{Name: "nurix", Version: "0.2.0", OS: runtime.GOOS}),
-		xtime.Handle(xtime.Handler{}),
-		receipts.Handle(rcpts),
-		carbons.Handle(carbons.Handler{F: c.handleCarbon}),
-		history.Handle(histHandler),
-		muc.HandleClient(mucClient),
-		muc.HandleInvite(c.handleInvite),
-		blocklist.Handle(blocklist.Handler{
-			Block: func(item blocklist.Item) {
-				c.mu.Lock()
-				c.blocked[item.JID.Bare().String()] = true
-				list := c.blockedSliceLocked()
-				snap := c.rosterSnapshotLocked()
-				c.mu.Unlock()
-				c.emit(Event{Type: EventBlocklist, Blocked: list, Roster: snap})
-			},
-			Unblock: func(j jid.JID) {
-				c.mu.Lock()
-				delete(c.blocked, j.Bare().String())
-				list := c.blockedSliceLocked()
-				c.mu.Unlock()
-				c.emit(Event{Type: EventBlocklist, Blocked: list})
-			},
-			UnblockAll: func() {
-				c.mu.Lock()
-				c.blocked = make(map[string]bool)
-				c.mu.Unlock()
-				c.emit(Event{Type: EventBlocklist, Blocked: nil})
-			},
-		}),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-		mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
-		mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
-		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsMarkers, Local: "displayed"}, c.handleMarkerOnly),
-		// Receipts request/received are registered solely via receipts.Handle(rcpts)
-		// — do not re-register or mux.New panics on duplicate patterns.
-		mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
-		mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
-		roster.Handle(roster.Handler{Push: c.handleRosterPush}),
+		append([]mux.Option{
+			ping.Handle(),
+			version.Handle(version.Query{Name: "nurix", Version: "0.4.0", OS: runtime.GOOS}),
+			xtime.Handle(xtime.Handler{}),
+			receipts.Handle(rcpts),
+			carbons.Handle(carbons.Handler{F: c.handleCarbon}),
+			history.Handle(histHandler),
+			muc.HandleClient(mucClient),
+			muc.HandleInvite(c.handleInvite),
+			blocklist.Handle(blocklist.Handler{
+				Block: func(item blocklist.Item) {
+					c.mu.Lock()
+					c.blocked[item.JID.Bare().String()] = true
+					list := c.blockedSliceLocked()
+					snap := c.rosterSnapshotLocked()
+					c.mu.Unlock()
+					c.emit(Event{Type: EventBlocklist, Blocked: list, Roster: snap})
+				},
+				Unblock: func(j jid.JID) {
+					c.mu.Lock()
+					delete(c.blocked, j.Bare().String())
+					list := c.blockedSliceLocked()
+					c.mu.Unlock()
+					c.emit(Event{Type: EventBlocklist, Blocked: list})
+				},
+				UnblockAll: func() {
+					c.mu.Lock()
+					c.blocked = make(map[string]bool)
+					c.mu.Unlock()
+					c.emit(Event{Type: EventBlocklist, Blocked: nil})
+				},
+			}),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+			mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
+			mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
+			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: ox.NS, Local: "openpgp"}, c.handleOXMessage),
+			mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: ox.NS, Local: "openpgp"}, c.handleOXMessage),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
+			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
+			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsMarkers, Local: "displayed"}, c.handleMarkerOnly),
+			mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
+			mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
+			roster.Handle(roster.Handler{Push: c.handleRosterPush}),
+		}, c.capsOpts()...)...,
 	)
 
 	go func() {
@@ -235,14 +242,14 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	// Run upload disco in background so a slow/hanging disco#items cannot block connect.
 	go c.discoverUpload(ctx)
 
-	if err := session.Send(ctx, stanza.Presence{Type: stanza.AvailablePresence}.Wrap(nil)); err != nil {
-		c.log.Warn("initial presence", "err", err)
-	}
+	c.sendCapsPresence(ctx, session)
 
 	c.startKeepalive(ctx)
+	c.startMUCSelfPing(ctx)
 	c.emit(Event{Type: EventConnected, Message: "connected as " + session.LocalAddr().String()})
 	go c.AutoJoinBookmarks(ctx)
 	go c.setupOMEMO(ctx)
+	go c.setupOX(ctx)
 	return nil
 }
 
@@ -428,8 +435,8 @@ func (c *Client) handleBodyMessage(msg stanza.Message, t xmlstream.TokenReadEnco
 	if body == "" {
 		return nil
 	}
-	if isOMEMOFallbackBody(body) {
-		// Real content arrives via encrypted handler; skip plaintext hint.
+	if isOMEMOFallbackBody(body) || body == "This message is encrypted using OpenPGP." {
+		// Real content arrives via encrypted/openpgp handler; skip plaintext hint.
 		return nil
 	}
 	if msg.ID != "" {
@@ -549,7 +556,8 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 	if key == "" {
 		return nil
 	}
-	show, status := "", ""
+	nick := p.From.Resourcepart()
+	show, status, realJID := "", "", ""
 	d := xml.NewTokenDecoder(t)
 	for {
 		tok, err := d.Token()
@@ -560,15 +568,32 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		if !ok {
 			continue
 		}
-		var s struct {
-			Data string `xml:",chardata"`
+		switch {
+		case el.Name.Local == "show" || el.Name.Local == "status":
+			var s struct {
+				Data string `xml:",chardata"`
+			}
+			_ = d.DecodeElement(&s, &el)
+			if el.Name.Local == "show" {
+				show = strings.TrimSpace(s.Data)
+			} else {
+				status = strings.TrimSpace(s.Data)
+			}
+		case el.Name.Space == "http://jabber.org/protocol/muc#user" && el.Name.Local == "x":
+			realJID = parseMUCUserItem(d, el)
+		default:
+			_ = d.Skip()
 		}
-		_ = d.DecodeElement(&s, &el)
-		switch el.Name.Local {
-		case "show":
-			show = strings.TrimSpace(s.Data)
-		case "status":
-			status = strings.TrimSpace(s.Data)
+	}
+
+	c.mu.Lock()
+	_, isRoom := c.rooms[key]
+	c.mu.Unlock()
+	if isRoom && nick != "" {
+		if p.Type == stanza.UnavailablePresence {
+			c.trackOccupant(key, nick, "")
+		} else if realJID != "" {
+			c.trackOccupant(key, nick, realJID)
 		}
 	}
 
@@ -576,8 +601,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 	defer c.mu.Unlock()
 	item, ok := c.roster[key]
 	if !ok {
-		// Room occupant presence: ignore unless we track room.
-		if _, isRoom := c.rooms[key]; isRoom {
+		if isRoom {
 			c.emit(Event{Type: EventPresence, Item: RosterItem{JID: key, IsRoom: true, Presence: "available"}, Roster: c.rosterSnapshotLocked()})
 			return nil
 		}
@@ -658,13 +682,34 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 			if required {
 				return fmt.Errorf("omemo required: %w", err)
 			}
-			c.emit(Event{Type: EventStatus, Message: "omemo encrypt failed — sending plaintext"})
-			// fall through to plaintext
+			// Fall through to OX or plaintext
+			c.emit(Event{Type: EventStatus, Message: "omemo encrypt failed — trying fallback"})
+		} else {
+			return nil
+		}
+	} else if isRoom && omemoOn {
+		if err := c.sendOMEMOMUC(ctx, session, bare, body); err != nil {
+			c.emit(Event{Type: EventStatus, Message: "omemo muc: " + err.Error() + " — sending plaintext"})
 		} else {
 			return nil
 		}
 	} else if !isRoom && omemoStore != nil && omemoStore.OMEMORequired(bare) {
 		return fmt.Errorf("omemo required for %s but omemo unavailable", bare)
+	}
+
+	c.mu.Lock()
+	oxStore := c.oxStore
+	preferOX := oxStore != nil && oxStore.PreferOX(bare)
+	c.mu.Unlock()
+	if !isRoom && oxStore != nil && (preferOX || !omemoOn) {
+		if err := c.sendOXChat(ctx, session, bare, body); err != nil {
+			if preferOX {
+				return fmt.Errorf("ox required: %w", err)
+			}
+			c.emit(Event{Type: EventStatus, Message: "ox encrypt failed — sending plaintext"})
+		} else {
+			return nil
+		}
 	}
 
 	id := randomID()
@@ -851,12 +896,13 @@ func (c *Client) SetRoomSubject(ctx context.Context, roomJID, subject string) er
 	return nil
 }
 
-// FetchHistory loads MAM for a 1:1 conversation.
+// FetchHistory loads MAM for a 1:1 conversation or MUC archive.
 func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
 	c.mu.Lock()
 	session := c.session
 	handler := c.histHandler
 	domain := c.jid.Domain()
+	_, isRoom := c.rooms[withJID]
 	c.mu.Unlock()
 	if session == nil || handler == nil {
 		return fmt.Errorf("not connected")
@@ -865,13 +911,18 @@ func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
 	if err != nil {
 		return err
 	}
-	iter := handler.Fetch(ctx, history.Query{With: with.Bare(), Limit: 50, Last: true}, domain, session)
+	archive := domain
+	q := history.Query{With: with.Bare(), Limit: 50, Last: true}
+	if isRoom {
+		archive = with.Bare()
+		q = history.Query{Limit: 50, Last: true}
+	}
+	iter := handler.Fetch(ctx, q, archive, session)
 	defer iter.Close()
 	var count int
 	for iter.Next() {
 		msg, payload, err := decodeInnerMessage(iter.Current())
 		if err != nil || payload.Body == "" {
-			// Try parsing as full MAM result message.
 			msg, payload, err = decodeMAMResult(iter.Current())
 			if err != nil || payload.Body == "" {
 				continue
@@ -880,6 +931,9 @@ func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
 		cm := c.chatFrom(msg, payload, bareString(msg.From) == bareString(c.jid))
 		cm.IsHistory = true
 		cm.ConvJID = with.Bare().String()
+		if isRoom {
+			cm.IsMUC = true
+		}
 		c.emit(Event{Type: EventMessage, Chat: cm})
 		count++
 	}
@@ -1069,7 +1123,9 @@ func (c *Client) Disconnect() error {
 	c.session = nil
 	c.cancel = nil
 	c.omemo = nil
+	c.oxStore = nil
 	c.rooms = make(map[string]*muc.Channel)
+	c.occupants = make(map[string]map[string]string)
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
