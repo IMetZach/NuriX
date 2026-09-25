@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -28,6 +29,34 @@ const (
 	focusInput
 )
 
+type promptKind int
+
+const (
+	promptNone promptKind = iota
+	promptPassword
+	promptJoinRoom
+	promptLeaveConfirm
+	promptUpload
+	promptBlock
+	promptUnblock
+	promptSubject
+	promptCorrect
+)
+
+type storedMsg struct {
+	ID        string
+	Body      string
+	Out       bool
+	Nick      string
+	Carbon    bool
+	History   bool
+	IsMe      bool
+	IsURL     bool
+	Receipt   string
+	Displayed bool
+	Time      time.Time
+}
+
 // Model is the root Bubble Tea model.
 type Model struct {
 	cfg      config.Config
@@ -37,12 +66,11 @@ type Model struct {
 	log      *slog.Logger
 	ctx      context.Context
 
-	width  int
-	height int
-
+	width, height int
 	rosterVisible bool
 	focus         focusPane
 	status        string
+	peerState     string
 	connected     bool
 	helpOpen      bool
 
@@ -50,24 +78,29 @@ type Model struct {
 	rosterCursor int
 	activeJID    string
 
-	messages map[string][]string // bare JID -> lines
-	viewport viewport.Model
-	input    textinput.Model
+	messages  map[string][]storedMsg
+	lastOutID map[string]string
+	viewport  viewport.Model
+	input     textinput.Model
+	composing bool
+	composeAt time.Time
 
 	paletteOpen   bool
 	paletteQuery  textinput.Model
 	paletteItems  []command.Command
 	paletteCursor int
 
-	passwordPrompt bool
-	passwordInput  textinput.Model
-	errMsg         string
+	prompt     promptKind
+	promptIn   textinput.Model
+	promptHint string
+	blocked    []string
+	pendingInv string
 }
 
 // New constructs the app model.
 func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog.Logger) Model {
 	in := textinput.New()
-	in.Placeholder = "message… (Enter to send)"
+	in.Placeholder = "message… (/me, Enter send)"
 	in.CharLimit = 4000
 	in.Width = 40
 
@@ -76,12 +109,9 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 	pq.CharLimit = 200
 	pq.Width = 40
 
-	pw := textinput.New()
-	pw.Placeholder = "password"
-	pw.EchoMode = textinput.EchoPassword
-	pw.EchoCharacter = '•'
-	pw.CharLimit = 512
-	pw.Width = 32
+	pr := textinput.New()
+	pr.CharLimit = 1024
+	pr.Width = 48
 
 	m := Model{
 		cfg:           cfg,
@@ -93,11 +123,12 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 		rosterVisible: true,
 		focus:         focusRoster,
 		status:        "ready — Ctrl+P palette, ? help",
-		messages:      make(map[string][]string),
+		messages:      make(map[string][]storedMsg),
+		lastOutID:     make(map[string]string),
 		viewport:      viewport.New(40, 10),
 		input:         in,
 		paletteQuery:  pq,
-		passwordInput: pw,
+		promptIn:      pr,
 	}
 	m.registerCommands()
 	m.paletteItems = m.registry.All()
@@ -105,73 +136,90 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 }
 
 func (m *Model) registerCommands() {
-	m.registry.Register(command.Command{
-		ID: "quit", Title: "Quit", Description: "Exit nurix", Category: "App",
-		Aliases: []string{"exit", "q"},
-	})
-	m.registry.Register(command.Command{
-		ID: "toggle-roster", Title: "Toggle Roster", Description: "Show or hide the roster pane", Category: "UI",
-		Aliases: []string{"roster"},
-	})
-	m.registry.Register(command.Command{
-		ID: "focus-chat", Title: "Focus Chat Input", Description: "Focus the message composer", Category: "UI",
-	})
-	m.registry.Register(command.Command{
-		ID: "connect", Title: "Connect", Description: "Connect to XMPP account", Category: "Account",
-		Aliases: []string{"login"},
-	})
-	m.registry.Register(command.Command{
-		ID: "disconnect", Title: "Disconnect", Description: "Disconnect from XMPP", Category: "Account",
-	})
-	m.registry.Register(command.Command{
-		ID: "help", Title: "Help", Description: "Toggle help overlay", Category: "App",
-		Aliases: []string{"?"},
-	})
-}
-
-// Init starts listening for XMPP events.
-func (m Model) Init() tea.Cmd {
-	return waitEvent(m.client)
-}
-
-type xmppEventMsg xmppclient.Event
-
-func waitEvent(c *xmppclient.Client) tea.Cmd {
-	return func() tea.Msg {
-		ev := <-c.Events()
-		return xmppEventMsg(ev)
+	cmds := []command.Command{
+		{ID: "quit", Title: "Quit", Description: "Exit nurix", Category: "App", Aliases: []string{"exit", "q"}},
+		{ID: "help", Title: "Help", Description: "Toggle help overlay", Category: "App", Aliases: []string{"?"}},
+		{ID: "toggle-roster", Title: "Toggle Roster", Description: "Show or hide the roster pane", Category: "UI", Aliases: []string{"roster"}},
+		{ID: "focus-chat", Title: "Focus Chat Input", Description: "Focus the message composer", Category: "UI"},
+		{ID: "connect", Title: "Connect", Description: "Connect to XMPP account", Category: "Account", Aliases: []string{"login"}},
+		{ID: "disconnect", Title: "Disconnect", Description: "Disconnect from XMPP", Category: "Account"},
+		{ID: "reconnect", Title: "Reconnect", Description: "Reconnect using saved credentials", Category: "Account"},
+		{ID: "join-room", Title: "Join Room", Description: "Join a MUC (room@service[/nick])", Category: "Room", Aliases: []string{"join", "muc"}},
+		{ID: "leave-room", Title: "Leave Room", Description: "Leave the active MUC", Category: "Room", Aliases: []string{"leave"}},
+		{ID: "set-subject", Title: "Set Subject", Description: "Set active room subject", Category: "Room"},
+		{ID: "fetch-history", Title: "Fetch History", Description: "Load MAM history for active chat", Category: "Chat", Aliases: []string{"mam", "history"}},
+		{ID: "upload-file", Title: "Upload File", Description: "HTTP upload a file to active chat", Category: "Chat", Aliases: []string{"upload"}},
+		{ID: "block", Title: "Block JID", Description: "Add a JID to the blocklist", Category: "Account"},
+		{ID: "unblock", Title: "Unblock JID", Description: "Remove a JID from the blocklist", Category: "Account"},
+		{ID: "show-blocklist", Title: "Show Blocklist", Description: "List blocked JIDs", Category: "Account"},
+		{ID: "correct-last", Title: "Correct Last Message", Description: "Edit your last outgoing message", Category: "Chat", Aliases: []string{"correct"}},
+		{ID: "mark-displayed", Title: "Mark Displayed", Description: "Send displayed marker for last inbound", Category: "Chat"},
+	}
+	for _, c := range cmds {
+		m.registry.Register(c)
 	}
 }
 
-// Update handles input and events.
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(waitEvent(m.client), tickCompose())
+}
+
+type xmppEventMsg xmppclient.Event
+type composeTickMsg time.Time
+type doneMsg struct {
+	err error
+	ok  string
+}
+
+func waitEvent(c *xmppclient.Client) tea.Cmd {
+	return func() tea.Msg {
+		return xmppEventMsg(<-c.Events())
+	}
+}
+
+func tickCompose() tea.Cmd {
+	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return composeTickMsg(t) })
+}
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		m.layout()
 		return m, nil
-
 	case xmppEventMsg:
 		m.applyEvent(xmppclient.Event(msg))
 		return m, waitEvent(m.client)
-
-	case connectDoneMsg:
+	case composeTickMsg:
+		var cmds []tea.Cmd
+		cmds = append(cmds, tickCompose())
+		if m.composing && time.Since(m.composeAt) > 3*time.Second && m.activeJID != "" {
+			m.composing = false
+			jid := m.activeJID
+			client := m.client
+			ctx := m.ctx
+			cmds = append(cmds, func() tea.Msg {
+				_ = client.SendChatState(ctx, jid, "paused")
+				return nil
+			})
+		}
+		return m, tea.Batch(cmds...)
+	case doneMsg:
 		if msg.err != nil {
-			m.status = "connect failed: " + msg.err.Error()
-			m.errMsg = msg.err.Error()
+			m.status = "error: " + msg.err.Error()
+		} else if msg.ok != "" {
+			m.status = msg.ok
 		}
 		return m, nil
-
 	case tea.KeyMsg:
-		if m.passwordPrompt {
-			return m.updatePassword(msg)
+		if m.prompt != promptNone {
+			return m.updatePrompt(msg)
 		}
 		if m.paletteOpen {
 			return m.updatePalette(msg)
 		}
 		if m.helpOpen {
-			if msg.String() == "?" || msg.String() == "esc" || msg.String() == "q" {
+			if s := msg.String(); s == "?" || s == "esc" || s == "q" {
 				m.helpOpen = false
 			}
 			return m, nil
@@ -181,23 +229,116 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) updatePassword(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updatePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		m.passwordPrompt = false
-		m.passwordInput.Blur()
-		m.status = "connect cancelled"
+		m.prompt = promptNone
+		m.promptIn.Blur()
+		m.status = "cancelled"
 		return m, nil
 	case "enter":
-		pass := m.passwordInput.Value()
-		m.passwordPrompt = false
-		m.passwordInput.Blur()
-		m.passwordInput.SetValue("")
-		return m, m.connectCmd(pass)
+		val := strings.TrimSpace(m.promptIn.Value())
+		kind := m.prompt
+		m.prompt = promptNone
+		m.promptIn.Blur()
+		m.promptIn.SetValue("")
+		return m.finishPrompt(kind, val)
 	}
 	var cmd tea.Cmd
-	m.passwordInput, cmd = m.passwordInput.Update(msg)
+	m.promptIn, cmd = m.promptIn.Update(msg)
 	return m, cmd
+}
+
+func (m Model) finishPrompt(kind promptKind, val string) (tea.Model, tea.Cmd) {
+	client, ctx := m.client, m.ctx
+	switch kind {
+	case promptPassword:
+		return m, m.connectCmd(val)
+	case promptJoinRoom:
+		if val == "" {
+			m.status = "room JID required"
+			return m, nil
+		}
+		nick := ""
+		room := val
+		if i := strings.LastIndex(val, "/"); i > 0 {
+			room, nick = val[:i], val[i+1:]
+		}
+		return m, func() tea.Msg {
+			err := client.JoinRoom(ctx, room, nick)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "joined " + room}
+		}
+	case promptUpload:
+		if val == "" || m.activeJID == "" {
+			m.status = "path and active chat required"
+			return m, nil
+		}
+		jid := m.activeJID
+		return m, func() tea.Msg {
+			err := client.UploadFile(ctx, jid, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "uploaded"}
+		}
+	case promptBlock:
+		if val == "" {
+			val = m.activeJID
+		}
+		if val == "" {
+			m.status = "JID required"
+			return m, nil
+		}
+		return m, func() tea.Msg {
+			err := client.Block(ctx, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "blocked " + val}
+		}
+	case promptUnblock:
+		if val == "" {
+			m.status = "JID required"
+			return m, nil
+		}
+		return m, func() tea.Msg {
+			err := client.Unblock(ctx, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "unblocked " + val}
+		}
+	case promptSubject:
+		if m.activeJID == "" {
+			return m, nil
+		}
+		jid := m.activeJID
+		return m, func() tea.Msg {
+			err := client.SetRoomSubject(ctx, jid, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "subject set"}
+		}
+	case promptCorrect:
+		id := m.lastOutID[m.activeJID]
+		if id == "" || val == "" {
+			m.status = "nothing to correct"
+			return m, nil
+		}
+		jid := m.activeJID
+		return m, func() tea.Msg {
+			err := client.SendCorrection(ctx, jid, id, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "corrected"}
+		}
+	}
+	return m, nil
 }
 
 func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -220,11 +361,11 @@ func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.paletteItems) == 0 {
 			return m, nil
 		}
-		cmd := m.paletteItems[m.paletteCursor]
+		id := m.paletteItems[m.paletteCursor].ID
 		m.paletteOpen = false
 		m.paletteQuery.Blur()
 		m.paletteQuery.SetValue("")
-		return m.runCommand(cmd.ID)
+		return m.runCommand(id)
 	}
 	var c tea.Cmd
 	m.paletteQuery, c = m.paletteQuery.Update(msg)
@@ -237,7 +378,6 @@ func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-
 	if key == "ctrl+p" {
 		m.paletteOpen = true
 		m.paletteQuery.SetValue("")
@@ -261,21 +401,7 @@ func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.input.Blur()
 			return m, nil
 		case "enter":
-			body := strings.TrimSpace(m.input.Value())
-			if body == "" || m.activeJID == "" {
-				return m, nil
-			}
-			m.input.SetValue("")
-			jid := m.activeJID
-			client := m.client
-			ctx := m.ctx
-			return m, func() tea.Msg {
-				err := client.SendChat(ctx, jid, body)
-				if err != nil {
-					return xmppEventMsg(xmppclient.Event{Type: xmppclient.EventError, Message: err.Error(), Err: err})
-				}
-				return nil
-			}
+			return m.sendInput()
 		case "tab":
 			m.focus = focusRoster
 			m.input.Blur()
@@ -283,6 +409,16 @@ func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
+		if !m.composing && m.activeJID != "" {
+			m.composing = true
+			m.composeAt = time.Now()
+			jid, client, ctx := m.activeJID, m.client, m.ctx
+			return m, tea.Batch(cmd, func() tea.Msg {
+				_ = client.SendChatState(ctx, jid, "composing")
+				return nil
+			})
+		}
+		m.composeAt = time.Now()
 		return m, cmd
 	}
 
@@ -298,25 +434,40 @@ func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.input.Focus()
 			return m, textinput.Blink
 		}
-		return m, nil
 	case "j", "down":
 		if m.focus == focusRoster && m.rosterCursor < len(m.roster)-1 {
 			m.rosterCursor++
-			m.selectRoster()
+			return m, m.selectRoster()
 		}
-		return m, nil
 	case "k", "up":
 		if m.focus == focusRoster && m.rosterCursor > 0 {
 			m.rosterCursor--
-			m.selectRoster()
+			return m, m.selectRoster()
 		}
-		return m, nil
 	case "r":
 		m.rosterVisible = !m.rosterVisible
 		m.layout()
-		return m, nil
+	case "e":
+		return m.runCommand("correct-last")
 	}
 	return m, nil
+}
+
+func (m Model) sendInput() (tea.Model, tea.Cmd) {
+	body := strings.TrimSpace(m.input.Value())
+	if body == "" || m.activeJID == "" {
+		return m, nil
+	}
+	m.input.SetValue("")
+	m.composing = false
+	jid, client, ctx := m.activeJID, m.client, m.ctx
+	return m, func() tea.Msg {
+		err := client.SendChat(ctx, jid, body)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		return nil
+	}
 }
 
 func (m *Model) cycleFocus() {
@@ -333,18 +484,82 @@ func (m *Model) cycleFocus() {
 	}
 }
 
-func (m *Model) selectRoster() {
+func (m *Model) selectRoster() tea.Cmd {
 	if m.rosterCursor < 0 || m.rosterCursor >= len(m.roster) {
-		return
+		return nil
 	}
 	m.activeJID = m.roster[m.rosterCursor].JID
+	m.peerState = ""
 	m.refreshChat()
+	// Mark last inbound displayed + lazy hint for history.
+	var lastIn string
+	for i := len(m.messages[m.activeJID]) - 1; i >= 0; i-- {
+		if !m.messages[m.activeJID][i].Out {
+			lastIn = m.messages[m.activeJID][i].ID
+			break
+		}
+	}
+	jid, client, ctx := m.activeJID, m.client, m.ctx
+	if lastIn == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		_ = client.SendDisplayed(ctx, jid, lastIn)
+		return nil
+	}
 }
 
 func (m *Model) refreshChat() {
-	lines := m.messages[m.activeJID]
+	lines := make([]string, 0, len(m.messages[m.activeJID]))
+	for _, msg := range m.messages[m.activeJID] {
+		lines = append(lines, formatMsg(msg))
+	}
 	m.viewport.SetContent(strings.Join(lines, "\n"))
 	m.viewport.GotoBottom()
+}
+
+func formatMsg(msg storedMsg) string {
+	ts := msg.Time.Format("15:04")
+	if msg.IsMe {
+		nick := msg.Nick
+		if nick == "" {
+			if msg.Out {
+				nick = "you"
+			} else {
+				nick = "them"
+			}
+		}
+		action := strings.TrimPrefix(msg.Body, "/me ")
+		return fmt.Sprintf("%s * %s %s", ts, nick, action)
+	}
+	prefix := "←"
+	if msg.Out {
+		prefix = "→"
+	}
+	if msg.Carbon {
+		prefix = "⇄"
+	}
+	if msg.History {
+		prefix = "⏳" + prefix
+	}
+	who := ""
+	if msg.Nick != "" {
+		who = msg.Nick + ": "
+	}
+	suffix := ""
+	if msg.Out && msg.Receipt == "received" {
+		suffix = " ✓"
+	} else if msg.Out && msg.Receipt == "requested" {
+		suffix = " …"
+	}
+	if msg.Displayed && msg.Out {
+		suffix = " ✓✓"
+	}
+	body := msg.Body
+	if msg.IsURL {
+		body = "[link] " + body
+	}
+	return fmt.Sprintf("%s %s %s%s%s", ts, prefix, who, body, suffix)
 }
 
 func (m *Model) applyEvent(ev xmppclient.Event) {
@@ -352,40 +567,134 @@ func (m *Model) applyEvent(ev xmppclient.Event) {
 	case xmppclient.EventConnected:
 		m.connected = true
 		m.status = ev.Message
-		m.errMsg = ""
 	case xmppclient.EventDisconnected:
 		m.connected = false
 		m.status = ev.Message
 	case xmppclient.EventError:
-		m.errMsg = ev.Message
 		m.status = "error: " + ev.Message
 	case xmppclient.EventStatus:
 		m.status = ev.Message
-	case xmppclient.EventRoster, xmppclient.EventPresence:
-		m.roster = ev.Roster
-		sort.Slice(m.roster, func(i, j int) bool {
-			return displayName(m.roster[i]) < displayName(m.roster[j])
-		})
-		if m.activeJID == "" && len(m.roster) > 0 {
-			m.rosterCursor = 0
-			m.selectRoster()
+	case xmppclient.EventRoster, xmppclient.EventPresence, xmppclient.EventRoom:
+		if ev.Roster != nil {
+			m.roster = ev.Roster
+			sort.Slice(m.roster, func(i, j int) bool {
+				if m.roster[i].IsRoom != m.roster[j].IsRoom {
+					return !m.roster[i].IsRoom && m.roster[j].IsRoom
+				}
+				return displayName(m.roster[i]) < displayName(m.roster[j])
+			})
+			if m.activeJID == "" && len(m.roster) > 0 {
+				m.rosterCursor = 0
+				_ = m.selectRoster()
+			}
+		}
+		if ev.Message != "" {
+			m.status = ev.Message
+		}
+	case xmppclient.EventBlocklist:
+		m.blocked = ev.Blocked
+		if ev.Roster != nil {
+			m.roster = ev.Roster
+		}
+		m.status = fmt.Sprintf("blocklist: %d", len(m.blocked))
+	case xmppclient.EventInvite:
+		m.pendingInv = ev.Invite.Room
+		m.status = "invite: " + ev.Invite.Room + " — Palette → Join Room"
+	case xmppclient.EventChatState:
+		if ev.ChatState.From == m.activeJID {
+			m.peerState = ev.ChatState.State
 		}
 	case xmppclient.EventMessage:
-		jidKey := ev.Chat.From
-		if ev.Chat.Out {
-			jidKey = ev.Chat.To
+		m.storeMessage(ev.Chat)
+	case xmppclient.EventMessageUpdate:
+		m.updateMessage(ev.Chat)
+	}
+}
+
+func (m *Model) storeMessage(chat xmppclient.ChatMessage) {
+	key := chat.ConvJID
+	if key == "" {
+		key = chat.From
+		if chat.Out {
+			key = chat.To
 		}
-		prefix := "← "
-		if ev.Chat.Out {
-			prefix = "→ "
+	}
+	sm := storedMsg{
+		ID: chat.ID, Body: chat.Body, Out: chat.Out, Nick: chat.Nick,
+		Carbon: chat.Carbon, History: chat.IsHistory, IsMe: chat.IsMe, IsURL: chat.IsURL,
+		Receipt: chat.Receipt, Time: chat.Time,
+	}
+	if sm.Time.IsZero() {
+		sm.Time = time.Now()
+	}
+	if chat.IsHistory {
+		m.messages[key] = append([]storedMsg{sm}, m.messages[key]...)
+	} else {
+		m.messages[key] = append(m.messages[key], sm)
+	}
+	if chat.Out && chat.ID != "" {
+		m.lastOutID[key] = chat.ID
+	}
+	if key == m.activeJID {
+		m.refreshChat()
+	}
+	if !chat.Out && !chat.IsHistory {
+		m.status = "message from " + key
+	}
+}
+
+func (m *Model) updateMessage(chat xmppclient.ChatMessage) {
+	if chat.ReplaceID != "" {
+		key := chat.ConvJID
+		list := m.messages[key]
+		// Drop duplicate line emitted from body before replace child was seen.
+		if chat.ID != "" {
+			filtered := list[:0]
+			for _, sm := range list {
+				if sm.ID != chat.ID {
+					filtered = append(filtered, sm)
+				}
+			}
+			list = filtered
 		}
-		line := prefix + ev.Chat.Body
-		m.messages[jidKey] = append(m.messages[jidKey], line)
-		if jidKey == m.activeJID {
+		for i := range list {
+			if list[i].ID == chat.ReplaceID {
+				list[i].Body = chat.Body
+				if chat.ID != "" {
+					list[i].ID = chat.ID
+				}
+				m.messages[key] = list
+				if chat.Out {
+					m.lastOutID[key] = list[i].ID
+				}
+				if key == m.activeJID {
+					m.refreshChat()
+				}
+				return
+			}
+		}
+		m.messages[key] = list
+		if key == m.activeJID {
 			m.refreshChat()
 		}
-		if !ev.Chat.Out {
-			m.status = "message from " + jidKey
+		return
+	}
+	// Receipt / displayed by ID across conversations.
+	for key, list := range m.messages {
+		for i := range list {
+			if list[i].ID == chat.ID {
+				if chat.Receipt != "" {
+					list[i].Receipt = chat.Receipt
+				}
+				if chat.Displayed {
+					list[i].Displayed = true
+				}
+				m.messages[key] = list
+				if key == m.activeJID {
+					m.refreshChat()
+				}
+				return
+			}
 		}
 	}
 }
@@ -401,6 +710,9 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "quit":
 		return m, tea.Quit
+	case "help":
+		m.helpOpen = !m.helpOpen
+		return m, nil
 	case "toggle-roster":
 		m.rosterVisible = !m.rosterVisible
 		m.layout()
@@ -410,49 +722,160 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		m.input.Focus()
 		return m, textinput.Blink
 	case "connect":
-		return m.beginConnect()
+		return m.beginConnect(false)
+	case "reconnect":
+		return m.beginConnect(true)
 	case "disconnect":
 		_ = m.client.Disconnect()
 		m.status = "disconnecting…"
 		return m, nil
-	case "help":
-		m.helpOpen = !m.helpOpen
+	case "join-room":
+		m.prompt = promptJoinRoom
+		m.promptHint = "room@conference.example[/nick]"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		if m.pendingInv != "" {
+			m.promptIn.SetValue(m.pendingInv)
+		}
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "leave-room":
+		if m.activeJID == "" {
+			m.status = "no active room"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.LeaveRoom(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "left " + jid}
+		}
+	case "set-subject":
+		m.prompt = promptSubject
+		m.promptHint = "new room subject"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "fetch-history":
+		if m.activeJID == "" {
+			m.status = "select a chat first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		m.status = "fetching history…"
+		return m, func() tea.Msg {
+			err := client.FetchHistory(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "history loaded"}
+		}
+	case "upload-file":
+		if !m.client.UploadAvailable() {
+			m.status = "no upload service"
+			return m, nil
+		}
+		m.prompt = promptUpload
+		m.promptHint = "path to file"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "block":
+		m.prompt = promptBlock
+		m.promptHint = "jid to block (empty = active)"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "unblock":
+		m.prompt = promptUnblock
+		m.promptHint = "jid to unblock"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "show-blocklist":
+		if len(m.blocked) == 0 {
+			m.status = "blocklist empty"
+		} else {
+			m.status = "blocked: " + strings.Join(m.blocked, ", ")
+		}
 		return m, nil
+	case "correct-last":
+		if m.lastOutID[m.activeJID] == "" {
+			m.status = "no outgoing message to correct"
+			return m, nil
+		}
+		m.prompt = promptCorrect
+		m.promptHint = "corrected message text"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "mark-displayed":
+		list := m.messages[m.activeJID]
+		var lastIn string
+		for i := len(list) - 1; i >= 0; i-- {
+			if !list[i].Out {
+				lastIn = list[i].ID
+				break
+			}
+		}
+		if lastIn == "" {
+			m.status = "no inbound message"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			_ = client.SendDisplayed(ctx, jid, lastIn)
+			return doneMsg{ok: "displayed sent"}
+		}
 	}
 	m.status = "unknown command: " + id
 	return m, nil
 }
 
-func (m Model) beginConnect() (tea.Model, tea.Cmd) {
+func (m Model) beginConnect(reconnect bool) (tea.Model, tea.Cmd) {
 	if m.client.Connected() {
 		m.status = "already connected"
 		return m, nil
 	}
+	if reconnect {
+		if acct, pass, res, ok := m.client.SavedCredentials(); ok {
+			_ = res
+			client, ctx := m.client, m.ctx
+			return m, func() tea.Msg {
+				err := client.Connect(ctx, acct, pass, res)
+				return doneMsg{err: err, ok: "reconnected"}
+			}
+		}
+		if pass := os.Getenv("NURIX_PASSWORD"); pass != "" {
+			return m, m.connectCmd(pass)
+		}
+	}
 	if _, ok := m.cfg.PrimaryAccount(); !ok {
-		m.status = "no account in config — see configs/example.toml"
+		m.status = "no account in config"
 		return m, nil
 	}
 	if pass := os.Getenv("NURIX_PASSWORD"); pass != "" {
 		return m, m.connectCmd(pass)
 	}
-	// Non-interactive fallback: if stdin is not a terminal for password, still prompt in TUI.
-	m.passwordPrompt = true
-	m.passwordInput.SetValue("")
-	m.passwordInput.Focus()
+	m.prompt = promptPassword
+	m.promptHint = "account password"
+	m.promptIn.EchoMode = textinput.EchoPassword
+	m.promptIn.EchoCharacter = '•'
+	m.promptIn.SetValue("")
+	m.promptIn.Focus()
 	return m, textinput.Blink
-}
-
-type connectDoneMsg struct {
-	err error
 }
 
 func (m Model) connectCmd(password string) tea.Cmd {
 	acct, _ := m.cfg.PrimaryAccount()
-	client := m.client
-	ctx := m.ctx
+	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
 		err := client.Connect(ctx, acct.JID, password, acct.Resource)
-		return connectDoneMsg{err: err}
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{ok: "connected"}
 	}
 }
 
@@ -471,10 +894,7 @@ func (m *Model) layout() {
 	if chatW < 20 {
 		chatW = 20
 	}
-	statusH := 1
-	inputH := 3
-	helpHint := 0
-	chatH := m.height - statusH - inputH - helpHint
+	chatH := m.height - 4
 	if chatH < 3 {
 		chatH = 3
 	}
@@ -483,31 +903,38 @@ func (m *Model) layout() {
 	m.input.Width = chatW - 4
 }
 
-// View renders the UI.
 func (m Model) View() string {
 	if m.width == 0 {
 		return "loading…"
 	}
-	if m.passwordPrompt {
-		return m.viewPassword()
+	if m.prompt != promptNone {
+		return m.viewPrompt()
 	}
-
 	main := m.viewMain()
 	if m.paletteOpen {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewPalette(), lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewPalette(),
+			lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
 	}
 	if m.helpOpen {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewHelp(), lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewHelp(),
+			lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
 	}
 	return main
 }
 
-func (m Model) viewMain() string {
-	border := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(m.theme.Border).
-		Foreground(m.theme.Foreground)
+func (m Model) viewPrompt() string {
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Accent).Padding(1, 2).Width(min(56, m.width-4))
+	title := m.promptHint
+	if m.prompt == promptPassword {
+		acct, _ := m.cfg.PrimaryAccount()
+		title = "Connect as " + acct.JID
+	}
+	body := fmt.Sprintf("%s\n\n%s\n\nEnter confirm · Esc cancel", title, m.promptIn.View())
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box.Render(body))
+}
 
+func (m Model) viewMain() string {
+	border := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Border).Foreground(m.theme.Foreground)
 	rosterW := 0
 	var rosterView string
 	if m.rosterVisible {
@@ -517,7 +944,21 @@ func (m Model) viewMain() string {
 		}
 		rosterView = border.Width(rosterW).Height(m.height - 2).Render(m.viewRoster(rosterW - 2))
 	}
-
+	title := m.activeJID
+	if title == "" {
+		title = "no chat selected"
+	}
+	if m.peerState == "composing" {
+		title += "  (composing…)"
+	} else if m.peerState == "paused" {
+		title += "  (paused)"
+	}
+	for _, r := range m.roster {
+		if r.JID == m.activeJID && r.IsRoom && r.Subject != "" {
+			title += " — " + r.Subject
+			break
+		}
+	}
 	chatInner := lipgloss.JoinVertical(lipgloss.Left,
 		m.viewport.View(),
 		lipgloss.NewStyle().Foreground(m.theme.Cyan).Render(strings.Repeat("─", max(0, m.viewport.Width))),
@@ -530,40 +971,25 @@ func (m Model) viewMain() string {
 	if chatW < 20 {
 		chatW = 20
 	}
-	title := m.activeJID
-	if title == "" {
-		title = "no chat selected"
-	}
 	chatBox := border.Width(chatW - 1).Height(m.height - 2).Render(
 		lipgloss.JoinVertical(lipgloss.Left,
 			lipgloss.NewStyle().Bold(true).Foreground(m.theme.Magenta).Render(" "+title),
 			chatInner,
 		),
 	)
-
 	var body string
 	if m.rosterVisible {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, rosterView, chatBox)
 	} else {
 		body = chatBox
 	}
-
-	conn := "offline"
-	connColor := m.theme.RosterOffline
+	conn, connColor := "offline", m.theme.RosterOffline
 	if m.connected {
-		conn = "online"
-		connColor = m.theme.RosterActive
+		conn, connColor = "online", m.theme.RosterActive
 	}
-	status := lipgloss.NewStyle().
-		Width(m.width).
-		Background(m.theme.StatusBG).
-		Foreground(m.theme.StatusFG).
+	status := lipgloss.NewStyle().Width(m.width).Background(m.theme.StatusBG).Foreground(m.theme.StatusFG).
 		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s",
-			lipgloss.NewStyle().Foreground(connColor).Render(conn),
-			m.status,
-			shortFocus(m.focus),
-		))
-
+			lipgloss.NewStyle().Foreground(connColor).Render(conn), m.status, shortFocus(m.focus)))
 	return lipgloss.JoinVertical(lipgloss.Left, body, status)
 }
 
@@ -588,12 +1014,21 @@ func (m Model) viewRoster(width int) string {
 		b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Comment).Render("  (empty)"))
 		return b.String()
 	}
+	shownRoomHdr := false
 	for i, item := range m.roster {
+		if item.IsRoom && !shownRoomHdr {
+			b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Purple).Render("Rooms"))
+			b.WriteString("\n")
+			shownRoomHdr = true
+		}
 		name := displayName(item)
 		if len(name) > width-4 {
 			name = name[:max(0, width-4)]
 		}
 		marker := presenceMarker(item.Presence)
+		if item.IsRoom {
+			marker = "#"
+		}
 		line := fmt.Sprintf("%s %s", marker, name)
 		style := lipgloss.NewStyle().Foreground(presenceColor(m.theme, item.Presence))
 		if i == m.rosterCursor {
@@ -630,23 +1065,18 @@ func presenceColor(t ui.Theme, p string) lipgloss.Color {
 }
 
 func (m Model) viewPalette() string {
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(m.theme.Magenta).
-		Background(m.theme.PaletteBG).
-		Padding(1, 2).
-		Width(min(72, m.width-4))
-
-	var lines []string
-	lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(m.theme.Magenta).Render("NuriX Command Palette"))
-	lines = append(lines, m.paletteQuery.View())
-	lines = append(lines, "")
-	limit := 12
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Magenta).
+		Background(m.theme.PaletteBG).Padding(1, 2).Width(min(72, m.width-4))
+	lines := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(m.theme.Magenta).Render("NuriX Command Palette"),
+		m.paletteQuery.View(),
+		"",
+	}
 	for i, c := range m.paletteItems {
-		if i >= limit {
+		if i >= 14 {
 			break
 		}
-		line := fmt.Sprintf("%-18s %s", c.Title, c.Description)
+		line := fmt.Sprintf("%-20s %s", c.Title, c.Description)
 		style := lipgloss.NewStyle().Foreground(m.theme.Foreground)
 		if i == m.paletteCursor {
 			style = style.Foreground(m.theme.PaletteBG).Background(m.theme.PaletteSelected).Bold(true)
@@ -660,35 +1090,25 @@ func (m Model) viewPalette() string {
 }
 
 func (m Model) viewHelp() string {
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(m.theme.Cyan).
-		Padding(1, 2).
-		Width(min(60, m.width-4))
-	text := `NuriX Help
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
+	text := `NuriX Help (Phase 1)
 
 Ctrl+P     Command Palette
-?          Toggle this help
+?          Toggle help
 Tab        Cycle focus
 j/k ↑↓     Roster navigation
 i/Enter    Focus message input
+e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
-Connect via Palette → Connect
+Palette: Connect, Reconnect, Join/Leave Room,
+Fetch History, Upload File, Block/Unblock,
+Correct Last, Mark Displayed
+
+/me action   action-line rendering
 Password: prompt or NURIX_PASSWORD`
 	return box.Render(text)
-}
-
-func (m Model) viewPassword() string {
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(m.theme.Accent).
-		Padding(1, 2).
-		Width(min(50, m.width-4))
-	acct, _ := m.cfg.PrimaryAccount()
-	body := fmt.Sprintf("Connect as %s\n\n%s\n\nEnter to connect · Esc cancel", acct.JID, m.passwordInput.View())
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box.Render(body))
 }
 
 func max(a, b int) int {
@@ -697,7 +1117,6 @@ func max(a, b int) int {
 	}
 	return b
 }
-
 func min(a, b int) int {
 	if a < b {
 		return a
@@ -705,12 +1124,9 @@ func min(a, b int) int {
 	return b
 }
 
-// BuiltinThemesDir resolves themes shipped with the binary (cwd-relative).
+// BuiltinThemesDir resolves themes shipped with the binary.
 func BuiltinThemesDir() string {
-	candidates := []string{
-		"themes",
-		filepath.Join("..", "themes"),
-	}
+	candidates := []string{"themes", filepath.Join("..", "themes")}
 	if exe, err := os.Executable(); err == nil {
 		candidates = append([]string{filepath.Join(filepath.Dir(exe), "themes")}, candidates...)
 	}

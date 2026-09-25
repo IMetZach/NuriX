@@ -19,5 +19,8 @@ priority = 5
 
 [features]
 omemo = false
-http_upload = false
-mam = false
+http_upload = true
+mam = true
+carbons = true
+muc = true
+

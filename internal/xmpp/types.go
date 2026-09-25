@@ -1,0 +1,90 @@
+package xmppclient
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"time"
+)
+
+// EventType classifies client events pushed to the TUI.
+type EventType int
+
+const (
+	EventConnected EventType = iota
+	EventDisconnected
+	EventError
+	EventRoster
+	EventPresence
+	EventMessage
+	EventMessageUpdate // correction or receipt/marker update
+	EventStatus
+	EventChatState
+	EventRoom
+	EventInvite
+	EventBlocklist
+)
+
+// RosterItem is a contact or room shown in the roster pane.
+type RosterItem struct {
+	JID          string
+	Name         string
+	Subscription string
+	Groups       []string
+	Presence     string // available, away, xa, dnd, unavailable
+	Show         string
+	Status       string
+	IsRoom       bool
+	Subject      string
+}
+
+// ChatMessage is a chat or groupchat line.
+type ChatMessage struct {
+	ID        string
+	ReplaceID string
+	ConvJID   string // conversation key (bare JID or room bare)
+	From      string
+	To        string
+	Nick      string
+	Body      string
+	Out       bool
+	Carbon    bool
+	IsMUC     bool
+	IsHistory bool
+	IsMe      bool
+	IsURL     bool
+	Time      time.Time
+	Receipt   string // "", "requested", "received"
+	Displayed bool
+}
+
+// ChatStateEvent reports peer composing/paused/active.
+type ChatStateEvent struct {
+	From  string
+	State string // active, composing, paused, inactive, gone
+}
+
+// InviteEvent is a MUC invitation.
+type InviteEvent struct {
+	Room   string
+	From   string
+	Reason string
+}
+
+// Event is pushed on Client.Events for the TUI to consume.
+type Event struct {
+	Type      EventType
+	Message   string
+	Roster    []RosterItem
+	Item      RosterItem
+	Chat      ChatMessage
+	ChatState ChatStateEvent
+	Invite    InviteEvent
+	Blocked   []string
+	Err       error
+}
+
+func randomID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

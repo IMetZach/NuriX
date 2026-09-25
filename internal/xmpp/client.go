@@ -7,89 +7,71 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"mellium.im/sasl"
 	"mellium.im/xmlstream"
 	"mellium.im/xmpp"
+	"mellium.im/xmpp/blocklist"
+	"mellium.im/xmpp/carbons"
+	"mellium.im/xmpp/disco"
+	"mellium.im/xmpp/disco/items"
+	"mellium.im/xmpp/history"
 	"mellium.im/xmpp/jid"
+	"mellium.im/xmpp/muc"
 	"mellium.im/xmpp/mux"
 	"mellium.im/xmpp/ping"
+	"mellium.im/xmpp/receipts"
 	"mellium.im/xmpp/roster"
 	"mellium.im/xmpp/stanza"
+	"mellium.im/xmpp/upload"
 )
 
-// EventType classifies client events pushed to the TUI.
-type EventType int
-
-const (
-	EventConnected EventType = iota
-	EventDisconnected
-	EventError
-	EventRoster
-	EventPresence
-	EventMessage
-	EventStatus
-)
-
-// RosterItem is a contact shown in the roster pane.
-type RosterItem struct {
-	JID          string
-	Name         string
-	Subscription string
-	Groups       []string
-	Presence     string // available, away, xa, dnd, unavailable, unknown
-	Show         string
-	Status       string
-}
-
-// ChatMessage is an inbound or outbound chat line.
-type ChatMessage struct {
-	From string
-	To   string
-	Body string
-	Out  bool
-}
-
-// Event is pushed on Client.Events for the TUI to consume.
-type Event struct {
-	Type    EventType
-	Message string
-	Roster  []RosterItem
-	Item    RosterItem
-	Chat    ChatMessage
-	Err     error
-}
-
-// Client wraps a mellium XMPP session for Phase 0.
+// Client wraps a mellium XMPP session for Phase 1.
 type Client struct {
 	log    *slog.Logger
 	events chan Event
 
-	mu      sync.Mutex
-	session *xmpp.Session
-	cancel  context.CancelFunc
-	roster  map[string]*RosterItem
-	jid     jid.JID
+	mu       sync.Mutex
+	session  *xmpp.Session
+	cancel   context.CancelFunc
+	roster   map[string]*RosterItem
+	rooms    map[string]*muc.Channel
+	blocked  map[string]bool
+	jid      jid.JID
+	password string
+	account  string
+	resource string
+
+	mucClient   *muc.Client
+	histHandler *history.Handler
+	uploadJID   jid.JID
+	keepalive   *time.Ticker
+	pendingBody map[string]string // msg ID -> body (for corrections)
 }
 
-// New creates a client. Events buffer is large enough for bursty presence.
+// New creates a client.
 func New(log *slog.Logger) *Client {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Client{
-		log:    log,
-		events: make(chan Event, 64),
-		roster: make(map[string]*RosterItem),
+		log:         log,
+		events:      make(chan Event, 128),
+		roster:      make(map[string]*RosterItem),
+		rooms:       make(map[string]*muc.Channel),
+		blocked:     make(map[string]bool),
+		pendingBody: make(map[string]string),
 	}
 }
 
 // Events returns the read-only event channel.
-func (c *Client) Events() <-chan Event {
-	return c.events
-}
+func (c *Client) Events() <-chan Event { return c.events }
 
 func (c *Client) emit(e Event) {
 	select {
@@ -99,7 +81,7 @@ func (c *Client) emit(e Event) {
 	}
 }
 
-// Connect dials, authenticates, fetches roster, sends presence, and serves.
+// Connect dials, authenticates, and starts feature handlers.
 func (c *Client) Connect(parent context.Context, accountJID, password, resource string) error {
 	c.mu.Lock()
 	if c.session != nil {
@@ -124,13 +106,9 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	c.emit(Event{Type: EventStatus, Message: "connecting…"})
 
 	session, err := xmpp.DialClientSession(
-		ctx,
-		addr,
+		ctx, addr,
 		xmpp.BindResource(),
-		xmpp.StartTLS(&tls.Config{
-			ServerName: addr.Domain().String(),
-			MinVersion: tls.VersionTLS12,
-		}),
+		xmpp.StartTLS(&tls.Config{ServerName: addr.Domain().String(), MinVersion: tls.VersionTLS12}),
 		xmpp.SASL("", password, sasl.ScramSha1Plus, sasl.ScramSha1, sasl.ScramSha256Plus, sasl.ScramSha256, sasl.Plain),
 	)
 	if err != nil {
@@ -139,18 +117,71 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		return err
 	}
 
+	mucClient := &muc.Client{}
+	histHandler := history.NewHandler(nil)
+	rcpts := &receipts.Handler{
+		Unhandled: func(id string) {
+			c.emit(Event{
+				Type: EventMessageUpdate,
+				Chat: ChatMessage{ID: id, Receipt: "received"},
+			})
+		},
+	}
+
 	c.mu.Lock()
 	c.session = session
 	c.cancel = cancel
 	c.jid = addr
+	c.password = password
+	c.account = accountJID
+	c.resource = resource
 	c.roster = make(map[string]*RosterItem)
+	c.rooms = make(map[string]*muc.Channel)
+	c.blocked = make(map[string]bool)
+	c.mucClient = mucClient
+	c.histHandler = histHandler
 	c.mu.Unlock()
 
 	m := mux.New(
 		stanza.NSClient,
 		ping.Handle(),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleMessage),
-		mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleMessage),
+		receipts.Handle(rcpts),
+		carbons.Handle(carbons.Handler{F: c.handleCarbon}),
+		history.Handle(histHandler),
+		muc.HandleClient(mucClient),
+		muc.HandleInvite(c.handleInvite),
+		blocklist.Handle(blocklist.Handler{
+			Block: func(item blocklist.Item) {
+				c.mu.Lock()
+				c.blocked[item.JID.Bare().String()] = true
+				list := c.blockedSliceLocked()
+				snap := c.rosterSnapshotLocked()
+				c.mu.Unlock()
+				c.emit(Event{Type: EventBlocklist, Blocked: list, Roster: snap})
+			},
+			Unblock: func(j jid.JID) {
+				c.mu.Lock()
+				delete(c.blocked, j.Bare().String())
+				list := c.blockedSliceLocked()
+				c.mu.Unlock()
+				c.emit(Event{Type: EventBlocklist, Blocked: list})
+			},
+			UnblockAll: func() {
+				c.mu.Lock()
+				c.blocked = make(map[string]bool)
+				c.mu.Unlock()
+				c.emit(Event{Type: EventBlocklist, Blocked: nil})
+			},
+		}),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+		mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
+		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsMarkers, Local: "displayed"}, c.handleMarkerOnly),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReceipts, Local: "request"}, c.handleReceiptRequest),
+		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReceipts, Local: "received"}, c.handleReceiptOnly),
 		mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
 		mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 		roster.Handle(roster.Handler{Push: c.handleRosterPush}),
@@ -158,8 +189,10 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 
 	go func() {
 		err := session.Serve(m)
+		c.stopKeepalive()
 		c.mu.Lock()
 		c.session = nil
+		c.rooms = make(map[string]*muc.Channel)
 		c.mu.Unlock()
 		cancel()
 		msg := "disconnected"
@@ -172,32 +205,108 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 
 	if err := c.fetchRoster(ctx); err != nil {
 		c.log.Warn("roster fetch", "err", err)
-		c.emit(Event{Type: EventError, Err: err, Message: "roster: " + err.Error()})
 	}
+	c.fetchBlocklist(ctx)
+
+	if err := carbons.Enable(ctx, session); err != nil {
+		c.log.Warn("carbons enable", "err", err)
+	} else {
+		c.emit(Event{Type: EventStatus, Message: "carbons enabled"})
+	}
+
+	c.discoverUpload(ctx)
 
 	if err := session.Send(ctx, stanza.Presence{Type: stanza.AvailablePresence}.Wrap(nil)); err != nil {
 		c.log.Warn("initial presence", "err", err)
 	}
 
+	c.startKeepalive(ctx)
 	c.emit(Event{Type: EventConnected, Message: "connected as " + session.LocalAddr().String()})
 	return nil
+}
+
+func (c *Client) startKeepalive(ctx context.Context) {
+	c.stopKeepalive()
+	t := time.NewTicker(60 * time.Second)
+	c.mu.Lock()
+	c.keepalive = t
+	session := c.session
+	c.mu.Unlock()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if session == nil {
+					return
+				}
+				c.mu.Lock()
+				s := c.session
+				c.mu.Unlock()
+				if s == nil {
+					return
+				}
+				pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				err := ping.Send(pingCtx, s, s.LocalAddr().Domain())
+				cancel()
+				if err != nil {
+					c.log.Warn("keepalive ping", "err", err)
+					c.emit(Event{Type: EventStatus, Message: "keepalive failed — try Reconnect"})
+				}
+			}
+		}
+	}()
+}
+
+func (c *Client) stopKeepalive() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.keepalive != nil {
+		c.keepalive.Stop()
+		c.keepalive = nil
+	}
+}
+
+func (c *Client) discoverUpload(ctx context.Context) {
+	c.mu.Lock()
+	session := c.session
+	domain := c.jid.Domain()
+	c.mu.Unlock()
+	if session == nil {
+		return
+	}
+	iter := disco.FetchItems(ctx, items.Item{JID: domain}, session)
+	defer iter.Close()
+	for iter.Next() {
+		item := iter.Item()
+		info, err := disco.GetInfo(ctx, "", item.JID, session)
+		if err != nil {
+			continue
+		}
+		for _, f := range info.Features {
+			if f.Var == upload.NS {
+				c.mu.Lock()
+				c.uploadJID = item.JID
+				c.mu.Unlock()
+				c.emit(Event{Type: EventStatus, Message: "upload service: " + item.JID.String()})
+				return
+			}
+		}
+	}
 }
 
 func (c *Client) fetchRoster(ctx context.Context) error {
 	iter := roster.Fetch(ctx, c.session)
 	defer iter.Close()
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for iter.Next() {
 		item := iter.Item()
 		key := item.JID.Bare().String()
 		c.roster[key] = &RosterItem{
-			JID:          key,
-			Name:         item.Name,
-			Subscription: item.Subscription,
-			Groups:       item.Group,
-			Presence:     "unavailable",
+			JID: key, Name: item.Name, Subscription: item.Subscription,
+			Groups: item.Group, Presence: "unavailable",
 		}
 	}
 	if err := iter.Err(); err != nil {
@@ -205,6 +314,23 @@ func (c *Client) fetchRoster(ctx context.Context) error {
 	}
 	c.emit(Event{Type: EventRoster, Roster: c.rosterSnapshotLocked()})
 	return nil
+}
+
+func (c *Client) fetchBlocklist(ctx context.Context) {
+	iter := blocklist.Fetch(ctx, c.session)
+	defer iter.Close()
+	c.mu.Lock()
+	c.blocked = make(map[string]bool)
+	for iter.Next() {
+		c.blocked[iter.JID().Bare().String()] = true
+	}
+	list := c.blockedSliceLocked()
+	c.mu.Unlock()
+	if err := iter.Err(); err != nil {
+		c.log.Warn("blocklist", "err", err)
+		return
+	}
+	c.emit(Event{Type: EventBlocklist, Blocked: list})
 }
 
 func (c *Client) handleRosterPush(ver string, item roster.Item) error {
@@ -217,16 +343,11 @@ func (c *Client) handleRosterPush(ver string, item roster.Item) error {
 	} else {
 		existing := c.roster[key]
 		ri := &RosterItem{
-			JID:          key,
-			Name:         item.Name,
-			Subscription: item.Subscription,
-			Groups:       item.Group,
-			Presence:     "unavailable",
+			JID: key, Name: item.Name, Subscription: item.Subscription,
+			Groups: item.Group, Presence: "unavailable",
 		}
 		if existing != nil {
-			ri.Presence = existing.Presence
-			ri.Show = existing.Show
-			ri.Status = existing.Status
+			ri.Presence, ri.Show, ri.Status = existing.Presence, existing.Show, existing.Status
 		}
 		c.roster[key] = ri
 	}
@@ -234,7 +355,29 @@ func (c *Client) handleRosterPush(ver string, item roster.Item) error {
 	return nil
 }
 
-func (c *Client) handleMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+func (c *Client) handleInvite(inv muc.Invitation) {
+	c.emit(Event{
+		Type: EventInvite,
+		Invite: InviteEvent{
+			Room:   inv.JID.Bare().String(),
+			Reason: inv.Reason,
+		},
+		Message: "invite to " + inv.JID.Bare().String(),
+	})
+}
+
+func (c *Client) handleCarbon(msg stanza.Message, sent bool, inner xml.TokenReader) error {
+	innerMsg, payload, err := decodeInnerMessage(inner)
+	if err != nil || payload.Body == "" {
+		return nil
+	}
+	cm := c.chatFrom(innerMsg, payload, sent)
+	cm.Carbon = true
+	c.emit(Event{Type: EventMessage, Chat: cm})
+	return nil
+}
+
+func (c *Client) handleBodyMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
 	tok, err := t.Token()
 	if err != nil {
 		return nil
@@ -246,31 +389,171 @@ func (c *Client) handleMessage(msg stanza.Message, t xmlstream.TokenReadEncoder)
 	var b struct {
 		Data string `xml:",chardata"`
 	}
-	if err := xml.NewTokenDecoder(t).DecodeElement(&b, &start); err != nil && err != io.EOF {
+	_ = xml.NewTokenDecoder(t).DecodeElement(&b, &start)
+	body := strings.TrimSpace(b.Data)
+	if body == "" {
 		return nil
 	}
-	text := strings.TrimSpace(b.Data)
-	if text == "" {
-		return nil
+	if msg.ID != "" {
+		c.mu.Lock()
+		c.pendingBody[msg.ID] = body
+		c.mu.Unlock()
 	}
-	from := msg.From.Bare().String()
-	c.emit(Event{
-		Type: EventMessage,
-		Chat: ChatMessage{From: from, To: msg.To.Bare().String(), Body: text, Out: false},
-	})
+	payload := parsedPayload{Body: body}
+	cm := c.chatFrom(msg, payload, false)
+	c.emit(Event{Type: EventMessage, Chat: cm})
 	return nil
 }
 
+func (c *Client) handleReplaceMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+	tok, err := t.Token()
+	if err != nil {
+		return nil
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok {
+		return nil
+	}
+	var replaceID string
+	for _, a := range start.Attr {
+		if a.Name.Local == "id" {
+			replaceID = a.Value
+		}
+	}
+	_ = xml.NewTokenDecoder(t).Skip()
+	if replaceID == "" {
+		return nil
+	}
+	c.mu.Lock()
+	body := c.pendingBody[msg.ID]
+	delete(c.pendingBody, msg.ID)
+	c.mu.Unlock()
+	if body == "" {
+		return nil
+	}
+	cm := c.chatFrom(msg, parsedPayload{Body: body, ReplaceID: replaceID}, false)
+	c.emit(Event{Type: EventMessageUpdate, Chat: cm})
+	return nil
+}
+
+func (c *Client) handleChatStateOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+	tok, err := t.Token()
+	if err != nil {
+		return nil
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok {
+		return nil
+	}
+	state := start.Name.Local
+	_ = xml.NewTokenDecoder(t).Skip()
+	c.emit(Event{Type: EventChatState, ChatState: ChatStateEvent{From: bareString(msg.From), State: state}})
+	return nil
+}
+
+func (c *Client) handleMarkerOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+	tok, err := t.Token()
+	if err != nil {
+		return nil
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok {
+		return nil
+	}
+	var id string
+	for _, a := range start.Attr {
+		if a.Name.Local == "id" {
+			id = a.Value
+		}
+	}
+	_ = xml.NewTokenDecoder(t).Skip()
+	if id != "" {
+		c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{ID: id, Displayed: true, ConvJID: bareString(msg.From)}})
+	}
+	return nil
+}
+
+func (c *Client) handleReceiptRequest(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+	_, _ = t.Token()
+	_ = xml.NewTokenDecoder(t).Skip()
+	return c.sendReceipt(context.Background(), msg)
+}
+
+func (c *Client) handleReceiptOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
+	tok, err := t.Token()
+	if err != nil {
+		return nil
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok {
+		return nil
+	}
+	var id string
+	for _, a := range start.Attr {
+		if a.Name.Local == "id" {
+			id = a.Value
+		}
+	}
+	_ = xml.NewTokenDecoder(t).Skip()
+	if id != "" {
+		c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{ID: id, Receipt: "received", ConvJID: bareString(msg.From)}})
+	}
+	return nil
+}
+
+func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) ChatMessage {
+	isMUC := msg.Type == stanza.GroupChatMessage
+	from := bareString(msg.From)
+	to := bareString(msg.To)
+	nick := ""
+	conv := from
+	if out {
+		conv = to
+	}
+	if isMUC {
+		nick = msg.From.Resourcepart()
+		conv = msg.From.Bare().String()
+		if out {
+			conv = msg.To.Bare().String()
+		}
+	}
+	ts := time.Now()
+	if !payload.Delay.IsZero() {
+		ts = payload.Delay
+	}
+	body := payload.Body
+	receipt := ""
+	if out && payload.HasRequestReceipt {
+		receipt = "requested"
+	}
+	return ChatMessage{
+		ID: msg.ID, ReplaceID: payload.ReplaceID, ConvJID: conv,
+		From: from, To: to, Nick: nick, Body: body, Out: out,
+		IsMUC: isMUC, IsMe: isMeCommand(body), IsURL: isHTTPURL(body),
+		Time: ts, Receipt: receipt,
+	}
+}
+
+func (c *Client) sendReceipt(ctx context.Context, msg stanza.Message) error {
+	c.mu.Lock()
+	session := c.session
+	c.mu.Unlock()
+	if session == nil || msg.ID == "" {
+		return nil
+	}
+	reply := stanza.Message{To: msg.From, Type: msg.Type, ID: randomID()}
+	payload := xmlstream.Wrap(nil, xml.StartElement{
+		Name: xml.Name{Space: nsReceipts, Local: "received"},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: msg.ID}},
+	})
+	return session.Send(ctx, reply.Wrap(payload))
+}
+
 func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder) error {
-	key := p.From.Bare().String()
+	key := bareString(p.From)
 	if key == "" {
 		return nil
 	}
-	presence := "available"
-	if p.Type == stanza.UnavailablePresence {
-		presence = "unavailable"
-	}
-
 	show, status := "", ""
 	d := xml.NewTokenDecoder(t)
 	for {
@@ -285,9 +568,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		var s struct {
 			Data string `xml:",chardata"`
 		}
-		if err := d.DecodeElement(&s, &el); err != nil && err != io.EOF {
-			continue
-		}
+		_ = d.DecodeElement(&s, &el)
 		switch el.Name.Local {
 		case "show":
 			show = strings.TrimSpace(s.Data)
@@ -300,7 +581,12 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 	defer c.mu.Unlock()
 	item, ok := c.roster[key]
 	if !ok {
-		item = &RosterItem{JID: key, Name: key, Presence: presence}
+		// Room occupant presence: ignore unless we track room.
+		if _, isRoom := c.rooms[key]; isRoom {
+			c.emit(Event{Type: EventPresence, Item: RosterItem{JID: key, IsRoom: true, Presence: "available"}, Roster: c.rosterSnapshotLocked()})
+			return nil
+		}
+		item = &RosterItem{JID: key, Name: key, Presence: "available"}
 		c.roster[key] = item
 	}
 	if p.Type == stanza.UnavailablePresence {
@@ -320,52 +606,451 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 }
 
 func (c *Client) rosterSnapshotLocked() []RosterItem {
-	out := make([]RosterItem, 0, len(c.roster))
+	out := make([]RosterItem, 0, len(c.roster)+len(c.rooms))
 	for _, item := range c.roster {
+		if c.blocked[item.JID] {
+			continue
+		}
 		out = append(out, *item)
+	}
+	for roomJID, ch := range c.rooms {
+		name := roomJID
+		subj := ""
+		_ = ch
+		if ri, ok := c.roster[roomJID]; ok {
+			name = ri.Name
+			if name == "" {
+				name = roomJID
+			}
+			subj = ri.Subject
+		}
+		out = append(out, RosterItem{JID: roomJID, Name: name, IsRoom: true, Presence: "available", Subject: subj})
 	}
 	return out
 }
 
-// SendChat sends a 1:1 chat message to bareJID.
-func (c *Client) SendChat(ctx context.Context, bareJID, body string) error {
+func (c *Client) blockedSliceLocked() []string {
+	out := make([]string, 0, len(c.blocked))
+	for j := range c.blocked {
+		out = append(out, j)
+	}
+	return out
+}
+
+// SendChat sends a 1:1 or MUC message with receipt request + markable + active state.
+func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
+	c.mu.Lock()
+	session := c.session
+	_, isRoom := c.rooms[convJID]
+	c.mu.Unlock()
+	if session == nil {
+		return fmt.Errorf("not connected")
+	}
+	to, err := jid.Parse(convJID)
+	if err != nil {
+		return err
+	}
+	id := randomID()
+	msgType := stanza.ChatMessage
+	if isRoom {
+		msgType = stanza.GroupChatMessage
+	}
+	msg := stanza.Message{ID: id, To: to.Bare(), Type: msgType}
+	var parts []xml.TokenReader
+	parts = append(parts, xmlstream.Wrap(
+		xmlstream.Token(xml.CharData(body)),
+		xml.StartElement{Name: xml.Name{Local: "body"}},
+	))
+	if !isRoom {
+		parts = append(parts, xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsReceipts, Local: "request"}}))
+		parts = append(parts, xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsMarkers, Local: "markable"}}))
+	}
+	parts = append(parts, xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsChatStates, Local: "active"}}))
+	if err := session.Send(ctx, msg.Wrap(xmlstream.MultiReader(parts...))); err != nil {
+		return err
+	}
+	cm := ChatMessage{
+		ID: id, ConvJID: to.Bare().String(), From: session.LocalAddr().Bare().String(),
+		To: to.Bare().String(), Body: body, Out: true, IsMUC: isRoom,
+		IsMe: isMeCommand(body), IsURL: isHTTPURL(body), Time: time.Now(), Receipt: "requested",
+	}
+	if isRoom {
+		cm.Nick = session.LocalAddr().Resourcepart()
+	}
+	c.emit(Event{Type: EventMessage, Chat: cm})
+	return nil
+}
+
+// SendChatState sends a chat state to the active 1:1 conversation.
+func (c *Client) SendChatState(ctx context.Context, convJID, state string) error {
+	c.mu.Lock()
+	session := c.session
+	_, isRoom := c.rooms[convJID]
+	c.mu.Unlock()
+	if session == nil || isRoom || state == "" {
+		return nil
+	}
+	to, err := jid.Parse(convJID)
+	if err != nil {
+		return err
+	}
+	msg := stanza.Message{To: to.Bare(), Type: stanza.ChatMessage}
+	return session.Send(ctx, msg.Wrap(xmlstream.Wrap(nil, xml.StartElement{
+		Name: xml.Name{Space: nsChatStates, Local: state},
+	})))
+}
+
+// SendCorrection replaces a previous outgoing message body.
+func (c *Client) SendCorrection(ctx context.Context, convJID, replaceID, body string) error {
+	c.mu.Lock()
+	session := c.session
+	_, isRoom := c.rooms[convJID]
+	c.mu.Unlock()
+	if session == nil {
+		return fmt.Errorf("not connected")
+	}
+	to, err := jid.Parse(convJID)
+	if err != nil {
+		return err
+	}
+	id := randomID()
+	msgType := stanza.ChatMessage
+	if isRoom {
+		msgType = stanza.GroupChatMessage
+	}
+	msg := stanza.Message{ID: id, To: to.Bare(), Type: msgType}
+	parts := []xml.TokenReader{
+		xmlstream.Wrap(xmlstream.Token(xml.CharData(body)), xml.StartElement{Name: xml.Name{Local: "body"}}),
+		xmlstream.Wrap(nil, xml.StartElement{
+			Name: xml.Name{Space: nsReplace, Local: "replace"},
+			Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: replaceID}},
+		}),
+	}
+	if err := session.Send(ctx, msg.Wrap(xmlstream.MultiReader(parts...))); err != nil {
+		return err
+	}
+	c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{
+		ID: id, ReplaceID: replaceID, ConvJID: to.Bare().String(), Body: body, Out: true, IsMUC: isRoom, Time: time.Now(),
+	}})
+	return nil
+}
+
+// SendDisplayed sends a displayed chat marker.
+func (c *Client) SendDisplayed(ctx context.Context, convJID, messageID string) error {
+	c.mu.Lock()
+	session := c.session
+	_, isRoom := c.rooms[convJID]
+	c.mu.Unlock()
+	if session == nil || messageID == "" || isRoom {
+		return nil
+	}
+	to, err := jid.Parse(convJID)
+	if err != nil {
+		return err
+	}
+	msg := stanza.Message{To: to.Bare(), Type: stanza.ChatMessage}
+	return session.Send(ctx, msg.Wrap(xmlstream.Wrap(nil, xml.StartElement{
+		Name: xml.Name{Space: nsMarkers, Local: "displayed"},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: messageID}},
+	})))
+}
+
+// JoinRoom joins a MUC.
+func (c *Client) JoinRoom(ctx context.Context, roomJID, nick string) error {
+	c.mu.Lock()
+	session := c.session
+	mucClient := c.mucClient
+	c.mu.Unlock()
+	if session == nil || mucClient == nil {
+		return fmt.Errorf("not connected")
+	}
+	room, err := jid.Parse(roomJID)
+	if err != nil {
+		return err
+	}
+	if nick == "" {
+		nick = c.jid.Localpart()
+		if nick == "" {
+			nick = "nurix"
+		}
+	}
+	room, err = room.Bare().WithResource(nick)
+	if err != nil {
+		return err
+	}
+	ch, err := mucClient.Join(ctx, room, session, muc.Nick(nick), muc.MaxHistory(50))
+	if err != nil {
+		return err
+	}
+	key := room.Bare().String()
+	c.mu.Lock()
+	c.rooms[key] = ch
+	c.roster[key] = &RosterItem{JID: key, Name: key, IsRoom: true, Presence: "available"}
+	snap := c.rosterSnapshotLocked()
+	c.mu.Unlock()
+	c.emit(Event{Type: EventRoom, Message: "joined " + key, Roster: snap, Item: RosterItem{JID: key, IsRoom: true}})
+	c.emit(Event{Type: EventRoster, Roster: snap})
+	return nil
+}
+
+// LeaveRoom leaves a joined MUC.
+func (c *Client) LeaveRoom(ctx context.Context, roomJID string) error {
+	c.mu.Lock()
+	ch := c.rooms[roomJID]
+	c.mu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("not in room")
+	}
+	if err := ch.Leave(ctx, ""); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	delete(c.rooms, roomJID)
+	delete(c.roster, roomJID)
+	snap := c.rosterSnapshotLocked()
+	c.mu.Unlock()
+	c.emit(Event{Type: EventRoom, Message: "left " + roomJID, Roster: snap})
+	c.emit(Event{Type: EventRoster, Roster: snap})
+	return nil
+}
+
+// SetRoomSubject sets the MUC subject.
+func (c *Client) SetRoomSubject(ctx context.Context, roomJID, subject string) error {
+	c.mu.Lock()
+	ch := c.rooms[roomJID]
+	c.mu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("not in room")
+	}
+	if err := ch.Subject(ctx, subject); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if ri := c.roster[roomJID]; ri != nil {
+		ri.Subject = subject
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// FetchHistory loads MAM for a 1:1 conversation.
+func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
+	c.mu.Lock()
+	session := c.session
+	handler := c.histHandler
+	domain := c.jid.Domain()
+	c.mu.Unlock()
+	if session == nil || handler == nil {
+		return fmt.Errorf("not connected")
+	}
+	with, err := jid.Parse(withJID)
+	if err != nil {
+		return err
+	}
+	iter := handler.Fetch(ctx, history.Query{With: with.Bare(), Limit: 50, Last: true}, domain, session)
+	defer iter.Close()
+	var count int
+	for iter.Next() {
+		msg, payload, err := decodeInnerMessage(iter.Current())
+		if err != nil || payload.Body == "" {
+			// Try parsing as full MAM result message.
+			msg, payload, err = decodeMAMResult(iter.Current())
+			if err != nil || payload.Body == "" {
+				continue
+			}
+		}
+		cm := c.chatFrom(msg, payload, bareString(msg.From) == bareString(c.jid))
+		cm.IsHistory = true
+		cm.ConvJID = with.Bare().String()
+		c.emit(Event{Type: EventMessage, Chat: cm})
+		count++
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	c.emit(Event{Type: EventStatus, Message: fmt.Sprintf("history: %d messages", count)})
+	return nil
+}
+
+func decodeMAMResult(r xml.TokenReader) (stanza.Message, parsedPayload, error) {
+	d := xml.NewTokenDecoder(r)
+	tok, err := d.Token()
+	if err != nil {
+		return stanza.Message{}, parsedPayload{}, err
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok || start.Name.Local != "message" {
+		return stanza.Message{}, parsedPayload{}, io.EOF
+	}
+	// Walk for result/forwarded/message
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return stanza.Message{}, parsedPayload{}, err
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if el.Name.Local == "result" || (el.Name.Space == history.NS && el.Name.Local == "result") {
+			inner := xmlstream.Inner(d)
+			return decodeInnerMessage(xmlstream.MultiReader(
+				mustFindForwarded(inner),
+			))
+		}
+		if el.Name.Local == "forwarded" {
+			return decodeInnerMessage(xmlstream.MultiReader(xmlstream.Token(el), xmlstream.InnerElement(d)))
+		}
+		_ = d.Skip()
+	}
+}
+
+func mustFindForwarded(r xml.TokenReader) xml.TokenReader {
+	d := xml.NewTokenDecoder(r)
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return eofReader{}
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if el.Name.Local == "forwarded" {
+			return xmlstream.MultiReader(xmlstream.Token(el), xmlstream.InnerElement(d))
+		}
+		_ = d.Skip()
+	}
+}
+
+type eofReader struct{}
+
+func (eofReader) Token() (xml.Token, error) { return nil, io.EOF }
+
+// UploadFile uploads a file via HTTP Upload and sends the URL.
+func (c *Client) UploadFile(ctx context.Context, convJID, path string) error {
+	c.mu.Lock()
+	session := c.session
+	uploadTo := c.uploadJID
+	c.mu.Unlock()
+	if session == nil {
+		return fmt.Errorf("not connected")
+	}
+	if uploadTo.Equal(jid.JID{}) {
+		return fmt.Errorf("no HTTP upload service discovered")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	slot, err := upload.GetSlot(ctx, upload.File{
+		Name: filepath.Base(path),
+		Size: int(st.Size()),
+	}, uploadTo, session)
+	if err != nil {
+		return err
+	}
+	req, err := slot.Put(ctx, f)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("upload failed: %s", resp.Status)
+	}
+	url := ""
+	if slot.GetURL != nil {
+		url = slot.GetURL.String()
+	}
+	if url == "" {
+		return fmt.Errorf("upload succeeded but no get URL")
+	}
+	return c.SendChat(ctx, convJID, url)
+}
+
+// Block adds a JID to the blocklist.
+func (c *Client) Block(ctx context.Context, bare string) error {
 	c.mu.Lock()
 	session := c.session
 	c.mu.Unlock()
 	if session == nil {
 		return fmt.Errorf("not connected")
 	}
-	to, err := jid.Parse(bareJID)
+	j, err := jid.Parse(bare)
 	if err != nil {
 		return err
 	}
-	msg := struct {
-		stanza.Message
-		Body string `xml:"body"`
-	}{
-		Message: stanza.Message{
-			To:   to.Bare(),
-			Type: stanza.ChatMessage,
-		},
-		Body: body,
-	}
-	if err := session.Encode(ctx, msg); err != nil {
+	if err := blocklist.Add(ctx, session, j.Bare()); err != nil {
 		return err
 	}
-	c.emit(Event{
-		Type: EventMessage,
-		Chat: ChatMessage{From: session.LocalAddr().Bare().String(), To: to.Bare().String(), Body: body, Out: true},
-	})
+	c.mu.Lock()
+	c.blocked[j.Bare().String()] = true
+	list := c.blockedSliceLocked()
+	snap := c.rosterSnapshotLocked()
+	c.mu.Unlock()
+	c.emit(Event{Type: EventBlocklist, Blocked: list, Roster: snap})
 	return nil
+}
+
+// Unblock removes a JID from the blocklist.
+func (c *Client) Unblock(ctx context.Context, bare string) error {
+	c.mu.Lock()
+	session := c.session
+	c.mu.Unlock()
+	if session == nil {
+		return fmt.Errorf("not connected")
+	}
+	j, err := jid.Parse(bare)
+	if err != nil {
+		return err
+	}
+	if err := blocklist.Remove(ctx, session, j.Bare()); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	delete(c.blocked, j.Bare().String())
+	list := c.blockedSliceLocked()
+	c.mu.Unlock()
+	c.fetchRoster(ctx)
+	c.emit(Event{Type: EventBlocklist, Blocked: list})
+	return nil
+}
+
+// Blocked returns the current blocklist snapshot.
+func (c *Client) Blocked() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.blockedSliceLocked()
+}
+
+// SavedCredentials returns last successful connect credentials for reconnect.
+func (c *Client) SavedCredentials() (account, password, resource string, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.account == "" || c.password == "" {
+		return "", "", "", false
+	}
+	return c.account, c.password, c.resource, true
 }
 
 // Disconnect closes the session.
 func (c *Client) Disconnect() error {
+	c.stopKeepalive()
 	c.mu.Lock()
 	session := c.session
 	cancel := c.cancel
 	c.session = nil
 	c.cancel = nil
+	c.rooms = make(map[string]*muc.Channel)
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -396,4 +1081,11 @@ func (c *Client) LocalJID() string {
 		return ""
 	}
 	return c.session.LocalAddr().String()
+}
+
+// UploadAvailable reports whether an upload service was discovered.
+func (c *Client) UploadAvailable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.uploadJID.Equal(jid.JID{})
 }

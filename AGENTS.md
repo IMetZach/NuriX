@@ -5,7 +5,7 @@
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — separate repos under https://gitlab.com/nurinet
-- **Scope now:** Phase 0 only (skeleton, config, palette, connect, roster, 1:1)
+- **Scope now:** Phase 1 (carbons, receipts, chat states, MUC, MAM, upload, blocking, corrections, markers)
 
 ## Conventions
 
