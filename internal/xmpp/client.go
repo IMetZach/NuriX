@@ -109,7 +109,9 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		ctx, addr,
 		xmpp.BindResource(),
 		xmpp.StartTLS(&tls.Config{ServerName: addr.Domain().String(), MinVersion: tls.VersionTLS12}),
-		xmpp.SASL("", password, sasl.ScramSha1Plus, sasl.ScramSha1, sasl.ScramSha256Plus, sasl.ScramSha256, sasl.Plain),
+		// Prefer non-PLUS SCRAM first: SCRAM-*-PLUS channel binding often fails on
+		// public servers / bubbletea environments with "response doesn't match".
+		xmpp.SASL("", password, sasl.ScramSha256, sasl.ScramSha1, sasl.Plain, sasl.ScramSha256Plus, sasl.ScramSha1Plus),
 	)
 	if err != nil {
 		cancel()
@@ -140,6 +142,9 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	c.blocked = make(map[string]bool)
 	c.mucClient = mucClient
 	c.histHandler = histHandler
+	if c.pendingBody == nil {
+		c.pendingBody = make(map[string]string)
+	}
 	c.mu.Unlock()
 
 	m := mux.New(
@@ -180,8 +185,8 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
 		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
 		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsMarkers, Local: "displayed"}, c.handleMarkerOnly),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReceipts, Local: "request"}, c.handleReceiptRequest),
-		mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReceipts, Local: "received"}, c.handleReceiptOnly),
+		// Receipts request/received are registered solely via receipts.Handle(rcpts)
+		// — do not re-register or mux.New panics on duplicate patterns.
 		mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
 		mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 		roster.Handle(roster.Handler{Push: c.handleRosterPush}),
@@ -214,7 +219,8 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		c.emit(Event{Type: EventStatus, Message: "carbons enabled"})
 	}
 
-	c.discoverUpload(ctx)
+	// Run upload disco in background so a slow/hanging disco#items cannot block connect.
+	go c.discoverUpload(ctx)
 
 	if err := session.Send(ctx, stanza.Presence{Type: stanza.AvailablePresence}.Wrap(nil)); err != nil {
 		c.log.Warn("initial presence", "err", err)
@@ -276,11 +282,13 @@ func (c *Client) discoverUpload(ctx context.Context) {
 	if session == nil {
 		return
 	}
-	iter := disco.FetchItems(ctx, items.Item{JID: domain}, session)
+	discoCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	iter := disco.FetchItems(discoCtx, items.Item{JID: domain}, session)
 	defer iter.Close()
 	for iter.Next() {
 		item := iter.Item()
-		info, err := disco.GetInfo(ctx, "", item.JID, session)
+		info, err := disco.GetInfo(discoCtx, "", item.JID, session)
 		if err != nil {
 			continue
 		}
@@ -292,6 +300,9 @@ func (c *Client) discoverUpload(ctx context.Context) {
 				c.emit(Event{Type: EventStatus, Message: "upload service: " + item.JID.String()})
 				return
 			}
+		}
+		if discoCtx.Err() != nil {
+			break
 		}
 	}
 }
@@ -473,34 +484,6 @@ func (c *Client) handleMarkerOnly(msg stanza.Message, t xmlstream.TokenReadEncod
 	return nil
 }
 
-func (c *Client) handleReceiptRequest(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	_, _ = t.Token()
-	_ = xml.NewTokenDecoder(t).Skip()
-	return c.sendReceipt(context.Background(), msg)
-}
-
-func (c *Client) handleReceiptOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	var id string
-	for _, a := range start.Attr {
-		if a.Name.Local == "id" {
-			id = a.Value
-		}
-	}
-	_ = xml.NewTokenDecoder(t).Skip()
-	if id != "" {
-		c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{ID: id, Receipt: "received", ConvJID: bareString(msg.From)}})
-	}
-	return nil
-}
-
 func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) ChatMessage {
 	isMUC := msg.Type == stanza.GroupChatMessage
 	from := bareString(msg.From)
@@ -532,21 +515,6 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 		IsMUC: isMUC, IsMe: isMeCommand(body), IsURL: isHTTPURL(body),
 		Time: ts, Receipt: receipt,
 	}
-}
-
-func (c *Client) sendReceipt(ctx context.Context, msg stanza.Message) error {
-	c.mu.Lock()
-	session := c.session
-	c.mu.Unlock()
-	if session == nil || msg.ID == "" {
-		return nil
-	}
-	reply := stanza.Message{To: msg.From, Type: msg.Type, ID: randomID()}
-	payload := xmlstream.Wrap(nil, xml.StartElement{
-		Name: xml.Name{Space: nsReceipts, Local: "received"},
-		Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: msg.ID}},
-	})
-	return session.Send(ctx, reply.Wrap(payload))
 }
 
 func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder) error {
