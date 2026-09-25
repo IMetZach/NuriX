@@ -22,6 +22,7 @@ const (
 	EventRoom
 	EventInvite
 	EventBlocklist
+	EventBookmarks
 )
 
 // RosterItem is a contact or room shown in the roster pane.
@@ -35,6 +36,15 @@ type RosterItem struct {
 	Status       string
 	IsRoom       bool
 	Subject      string
+	HasAvatar    bool
+}
+
+// BookmarkInfo is a conference bookmark for the TUI.
+type BookmarkInfo struct {
+	JID      string
+	Name     string
+	Nick     string
+	Autojoin bool
 }
 
 // ChatMessage is a chat or groupchat line.
@@ -80,6 +90,7 @@ type Event struct {
 	ChatState ChatStateEvent
 	Invite    InviteEvent
 	Blocked   []string
+	Bookmarks []BookmarkInfo
 	Err       error
 }
 

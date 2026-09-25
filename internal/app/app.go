@@ -17,6 +17,7 @@ import (
 
 	"gitlab.com/nurinet/nurix/internal/command"
 	"gitlab.com/nurinet/nurix/internal/config"
+	"gitlab.com/nurinet/nurix/internal/storage"
 	"gitlab.com/nurinet/nurix/internal/ui"
 	xmppclient "gitlab.com/nurinet/nurix/internal/xmpp"
 )
@@ -41,6 +42,8 @@ const (
 	promptUnblock
 	promptSubject
 	promptCorrect
+	promptSearch
+	promptAdhoc
 )
 
 type storedMsg struct {
@@ -95,6 +98,12 @@ type Model struct {
 	promptHint string
 	blocked    []string
 	pendingInv string
+	bookmarks  []xmppclient.BookmarkInfo
+
+	store             *storage.Store
+	manualDisconnect  bool
+	reconnecting      bool
+	reconnectAttempt  int
 }
 
 // New constructs the app model.
@@ -113,6 +122,11 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 	pr.CharLimit = 1024
 	pr.Width = 48
 
+	store, err := storage.Open()
+	if err != nil && log != nil {
+		log.Warn("message store", "err", err)
+	}
+
 	m := Model{
 		cfg:           cfg,
 		theme:         theme,
@@ -129,6 +143,7 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 		input:         in,
 		paletteQuery:  pq,
 		promptIn:      pr,
+		store:         store,
 	}
 	m.registerCommands()
 	m.paletteItems = m.registry.All()
@@ -154,6 +169,14 @@ func (m *Model) registerCommands() {
 		{ID: "show-blocklist", Title: "Show Blocklist", Description: "List blocked JIDs", Category: "Account"},
 		{ID: "correct-last", Title: "Correct Last Message", Description: "Edit your last outgoing message", Category: "Chat", Aliases: []string{"correct"}},
 		{ID: "mark-displayed", Title: "Mark Displayed", Description: "Send displayed marker for last inbound", Category: "Chat"},
+		{ID: "bookmark-room", Title: "Bookmark Room", Description: "Save active MUC to PEP bookmarks", Category: "Room"},
+		{ID: "remove-bookmark", Title: "Remove Bookmark", Description: "Delete bookmark for active room", Category: "Room"},
+		{ID: "list-bookmarks", Title: "List Bookmarks", Description: "Show PEP conference bookmarks", Category: "Room"},
+		{ID: "search-messages", Title: "Search Messages", Description: "Search local message store", Category: "Chat", Aliases: []string{"search"}},
+		{ID: "list-adhoc", Title: "List Ad-Hoc Commands", Description: "Discover ad-hoc commands on account domain", Category: "XEP"},
+		{ID: "run-adhoc", Title: "Run Ad-Hoc Command", Description: "Execute ad-hoc command (node on domain)", Category: "XEP"},
+		{ID: "fetch-avatar", Title: "Fetch Avatar", Description: "Download vcard photo for active contact", Category: "Chat"},
+		{ID: "view-avatar", Title: "View Avatar Path", Description: "Show cached avatar path for active contact", Category: "Chat"},
 	}
 	for _, c := range cmds {
 		m.registry.Register(c)
@@ -166,6 +189,7 @@ func (m Model) Init() tea.Cmd {
 
 type xmppEventMsg xmppclient.Event
 type composeTickMsg time.Time
+type reconnectMsg struct{}
 type doneMsg struct {
 	err error
 	ok  string
@@ -188,8 +212,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 	case xmppEventMsg:
-		m.applyEvent(xmppclient.Event(msg))
-		return m, waitEvent(m.client)
+		cmd := m.applyEvent(xmppclient.Event(msg))
+		return m, tea.Batch(cmd, waitEvent(m.client))
+	case reconnectMsg:
+		return m.doReconnect()
 	case composeTickMsg:
 		var cmds []tea.Cmd
 		cmds = append(cmds, tickCompose())
@@ -207,8 +233,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case doneMsg:
 		if msg.err != nil {
 			m.status = "error: " + msg.err.Error()
+			if m.reconnecting && !m.connected && !m.manualDisconnect {
+				m.reconnectAttempt++
+				delay := reconnectDelay(m.reconnectAttempt)
+				m.status = fmt.Sprintf("reconnect failed — retry in %s", delay)
+				return m, tea.Tick(delay, func(time.Time) tea.Msg { return reconnectMsg{} })
+			}
 		} else if msg.ok != "" {
 			m.status = msg.ok
+			if msg.ok == "connected" || msg.ok == "reconnected" {
+				m.reconnecting = false
+				m.reconnectAttempt = 0
+				m.manualDisconnect = false
+			}
 		}
 		return m, nil
 	case tea.KeyMsg:
@@ -337,8 +374,81 @@ func (m Model) finishPrompt(kind promptKind, val string) (tea.Model, tea.Cmd) {
 			}
 			return doneMsg{ok: "corrected"}
 		}
+	case promptSearch:
+		if val == "" {
+			m.status = "query required"
+			return m, nil
+		}
+		results, err := m.store.Search(val, 20)
+		if err != nil {
+			m.status = "search: " + err.Error()
+			return m, nil
+		}
+		if len(results) == 0 {
+			m.status = "no matches for " + val
+			return m, nil
+		}
+		lines := make([]string, 0, len(results))
+		for _, r := range results {
+			snippet := r.Body
+			if len(snippet) > 40 {
+				snippet = snippet[:40] + "…"
+			}
+			lines = append(lines, fmt.Sprintf("%s [%s] %s", r.Time.Format("01-02 15:04"), r.Conv, snippet))
+		}
+		m.status = fmt.Sprintf("%d hits", len(results))
+		m.viewport.SetContent(strings.Join(lines, "\n"))
+		m.viewport.GotoTop()
+		return m, nil
+	case promptAdhoc:
+		if val == "" {
+			m.status = "command node required"
+			return m, nil
+		}
+		domain := ""
+		if local := m.client.LocalJID(); local != "" {
+			if j, err := parseBareDomain(local); err == nil {
+				domain = j
+			}
+		}
+		if domain == "" {
+			if acct, ok := m.cfg.PrimaryAccount(); ok {
+				domain = domainOf(acct.JID)
+			}
+		}
+		if domain == "" {
+			m.status = "no domain for ad-hoc"
+			return m, nil
+		}
+		node := val
+		return m, func() tea.Msg {
+			msg, err := client.ExecuteAdHoc(ctx, domain, node)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: msg}
+		}
 	}
 	return m, nil
+}
+
+func domainOf(jidStr string) string {
+	if i := strings.Index(jidStr, "@"); i >= 0 && i+1 < len(jidStr) {
+		rest := jidStr[i+1:]
+		if j := strings.Index(rest, "/"); j >= 0 {
+			return rest[:j]
+		}
+		return rest
+	}
+	return jidStr
+}
+
+func parseBareDomain(full string) (string, error) {
+	d := domainOf(full)
+	if d == "" {
+		return "", fmt.Errorf("no domain")
+	}
+	return d, nil
 }
 
 func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -490,6 +600,7 @@ func (m *Model) selectRoster() tea.Cmd {
 	}
 	m.activeJID = m.roster[m.rosterCursor].JID
 	m.peerState = ""
+	m.loadLocalHistory(m.activeJID)
 	m.refreshChat()
 	// Mark last inbound displayed + lazy hint for history.
 	var lastIn string
@@ -509,16 +620,36 @@ func (m *Model) selectRoster() tea.Cmd {
 	}
 }
 
+func (m *Model) loadLocalHistory(conv string) {
+	if m.store == nil || conv == "" {
+		return
+	}
+	if len(m.messages[conv]) > 0 {
+		return
+	}
+	rows, err := m.store.Recent(conv, 100)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	list := make([]storedMsg, 0, len(rows))
+	for _, r := range rows {
+		list = append(list, storedMsg{
+			ID: r.ID, Body: r.Body, Out: r.Out, Nick: r.Nick, Time: r.Time, History: true,
+		})
+	}
+	m.messages[conv] = list
+}
+
 func (m *Model) refreshChat() {
 	lines := make([]string, 0, len(m.messages[m.activeJID]))
 	for _, msg := range m.messages[m.activeJID] {
-		lines = append(lines, formatMsg(msg))
+		lines = append(lines, m.formatMsg(msg))
 	}
 	m.viewport.SetContent(strings.Join(lines, "\n"))
 	m.viewport.GotoBottom()
 }
 
-func formatMsg(msg storedMsg) string {
+func (m Model) formatMsg(msg storedMsg) string {
 	ts := msg.Time.Format("15:04")
 	if msg.IsMe {
 		nick := msg.Nick
@@ -530,7 +661,8 @@ func formatMsg(msg storedMsg) string {
 			}
 		}
 		action := strings.TrimPrefix(msg.Body, "/me ")
-		return fmt.Sprintf("%s * %s %s", ts, nick, action)
+		colored := lipgloss.NewStyle().Foreground(ui.NickColor(nick)).Render(nick)
+		return fmt.Sprintf("%s * %s %s", ts, colored, action)
 	}
 	prefix := "←"
 	if msg.Out {
@@ -544,7 +676,7 @@ func formatMsg(msg storedMsg) string {
 	}
 	who := ""
 	if msg.Nick != "" {
-		who = msg.Nick + ": "
+		who = lipgloss.NewStyle().Foreground(ui.NickColor(msg.Nick)).Render(msg.Nick) + ": "
 	}
 	suffix := ""
 	if msg.Out && msg.Receipt == "received" {
@@ -558,18 +690,35 @@ func formatMsg(msg storedMsg) string {
 	body := msg.Body
 	if msg.IsURL {
 		body = "[link] " + body
+	} else {
+		body = ui.StyleMessage(body, m.cfg.UI.MessageStyle)
 	}
 	return fmt.Sprintf("%s %s %s%s%s", ts, prefix, who, body, suffix)
 }
 
-func (m *Model) applyEvent(ev xmppclient.Event) {
+func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 	switch ev.Type {
 	case xmppclient.EventConnected:
 		m.connected = true
+		m.reconnecting = false
+		m.reconnectAttempt = 0
+		m.manualDisconnect = false
 		m.status = ev.Message
 	case xmppclient.EventDisconnected:
 		m.connected = false
 		m.status = ev.Message
+		if m.manualDisconnect {
+			m.reconnecting = false
+			return nil
+		}
+		if _, _, _, ok := m.client.SavedCredentials(); !ok {
+			return nil
+		}
+		m.reconnecting = true
+		m.reconnectAttempt++
+		delay := reconnectDelay(m.reconnectAttempt)
+		m.status = fmt.Sprintf("disconnected — reconnect in %s (attempt %d)", delay, m.reconnectAttempt)
+		return tea.Tick(delay, func(time.Time) tea.Msg { return reconnectMsg{} })
 	case xmppclient.EventError:
 		m.status = "error: " + ev.Message
 	case xmppclient.EventStatus:
@@ -591,6 +740,11 @@ func (m *Model) applyEvent(ev xmppclient.Event) {
 		if ev.Message != "" {
 			m.status = ev.Message
 		}
+	case xmppclient.EventBookmarks:
+		m.bookmarks = ev.Bookmarks
+		if ev.Message != "" {
+			m.status = ev.Message
+		}
 	case xmppclient.EventBlocklist:
 		m.blocked = ev.Blocked
 		if ev.Roster != nil {
@@ -608,6 +762,39 @@ func (m *Model) applyEvent(ev xmppclient.Event) {
 		m.storeMessage(ev.Chat)
 	case xmppclient.EventMessageUpdate:
 		m.updateMessage(ev.Chat)
+	}
+	return nil
+}
+
+func reconnectDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	sec := 1 << (attempt - 1)
+	if sec > 30 {
+		sec = 30
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (m Model) doReconnect() (tea.Model, tea.Cmd) {
+	if m.connected || m.manualDisconnect {
+		return m, nil
+	}
+	acct, pass, res, ok := m.client.SavedCredentials()
+	if !ok {
+		m.status = "reconnect: no saved credentials"
+		m.reconnecting = false
+		return m, nil
+	}
+	m.status = fmt.Sprintf("reconnecting… (attempt %d)", m.reconnectAttempt)
+	client, ctx := m.client, m.ctx
+	return m, func() tea.Msg {
+		err := client.Connect(ctx, acct, pass, res)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{ok: "reconnected"}
 	}
 }
 
@@ -634,6 +821,12 @@ func (m *Model) storeMessage(chat xmppclient.ChatMessage) {
 	}
 	if chat.Out && chat.ID != "" {
 		m.lastOutID[key] = chat.ID
+	}
+	if m.store != nil && chat.ID != "" && !chat.IsHistory {
+		_ = m.store.Save(storage.Message{
+			ID: chat.ID, Conv: key, Body: chat.Body, Nick: chat.Nick,
+			Out: chat.Out, MUC: chat.IsMUC, Time: sm.Time,
+		})
 	}
 	if key == m.activeJID {
 		m.refreshChat()
@@ -726,6 +919,8 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 	case "reconnect":
 		return m.beginConnect(true)
 	case "disconnect":
+		m.manualDisconnect = true
+		m.reconnecting = false
 		_ = m.client.Disconnect()
 		m.status = "disconnecting…"
 		return m, nil
@@ -828,6 +1023,131 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 			_ = client.SendDisplayed(ctx, jid, lastIn)
 			return doneMsg{ok: "displayed sent"}
 		}
+	case "bookmark-room":
+		if m.activeJID == "" {
+			m.status = "select a room first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		name := displayName(xmppclient.RosterItem{JID: jid})
+		for _, r := range m.roster {
+			if r.JID == jid {
+				name = displayName(r)
+				break
+			}
+		}
+		return m, func() tea.Msg {
+			err := client.PublishBookmark(ctx, jid, name, "", true)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "bookmarked " + jid}
+		}
+	case "remove-bookmark":
+		if m.activeJID == "" {
+			m.status = "select a room first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.DeleteBookmark(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "bookmark removed"}
+		}
+	case "list-bookmarks":
+		client, ctx := m.client, m.ctx
+		return m, func() tea.Msg {
+			list, err := client.FetchBookmarks(ctx)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			if len(list) == 0 {
+				return doneMsg{ok: "no bookmarks"}
+			}
+			parts := make([]string, 0, len(list))
+			for _, b := range list {
+				tag := ""
+				if b.Autojoin {
+					tag = " (autojoin)"
+				}
+				label := b.Name
+				if label == "" {
+					label = b.JID
+				}
+				parts = append(parts, label+tag)
+			}
+			return doneMsg{ok: "bookmarks: " + strings.Join(parts, ", ")}
+		}
+	case "search-messages":
+		m.prompt = promptSearch
+		m.promptHint = "search local messages"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.SetValue("")
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "list-adhoc":
+		domain := ""
+		if local := m.client.LocalJID(); local != "" {
+			domain = domainOf(local)
+		}
+		if domain == "" {
+			if acct, ok := m.cfg.PrimaryAccount(); ok {
+				domain = domainOf(acct.JID)
+			}
+		}
+		if domain == "" {
+			m.status = "connect first"
+			return m, nil
+		}
+		client, ctx := m.client, m.ctx
+		return m, func() tea.Msg {
+			cmds, err := client.FetchAdHocCommands(ctx, domain)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			if len(cmds) == 0 {
+				return doneMsg{ok: "no ad-hoc commands on " + domain}
+			}
+			parts := make([]string, 0, len(cmds))
+			for _, c := range cmds {
+				parts = append(parts, c.Node)
+			}
+			return doneMsg{ok: "adhoc: " + strings.Join(parts, ", ")}
+		}
+	case "run-adhoc":
+		m.prompt = promptAdhoc
+		m.promptHint = "ad-hoc command node"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.SetValue("")
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "fetch-avatar":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			path, err := client.FetchVCardAvatar(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "avatar: " + path}
+		}
+	case "view-avatar":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		path := storage.AvatarPath(m.activeJID)
+		if !storage.HasAvatar(m.activeJID) {
+			m.status = "no cached avatar — try Fetch Avatar"
+			return m, nil
+		}
+		m.status = "avatar: " + path
+		return m, nil
 	}
 	m.status = "unknown command: " + id
 	return m, nil
@@ -838,6 +1158,7 @@ func (m Model) beginConnect(reconnect bool) (tea.Model, tea.Cmd) {
 		m.status = "already connected"
 		return m, nil
 	}
+	m.manualDisconnect = false
 	if reconnect {
 		if acct, pass, res, ok := m.client.SavedCredentials(); ok {
 			_ = res
@@ -1022,15 +1343,28 @@ func (m Model) viewRoster(width int) string {
 			shownRoomHdr = true
 		}
 		name := displayName(item)
-		if len(name) > width-4 {
-			name = name[:max(0, width-4)]
+		if len(name) > width-5 {
+			name = name[:max(0, width-5)]
 		}
 		marker := presenceMarker(item.Presence)
 		if item.IsRoom {
 			marker = "#"
 		}
-		line := fmt.Sprintf("%s %s", marker, name)
-		style := lipgloss.NewStyle().Foreground(presenceColor(m.theme, item.Presence))
+		avatar := " "
+		if item.HasAvatar && m.cfg.UI.ShowAvatars {
+			avatar = "◉"
+		} else if item.HasAvatar {
+			avatar = "·"
+		}
+		line := fmt.Sprintf("%s%s %s", marker, avatar, name)
+		colorKey := item.JID
+		if item.Name != "" && item.IsRoom {
+			colorKey = item.Name
+		}
+		style := lipgloss.NewStyle().Foreground(ui.NickColor(colorKey))
+		if item.Presence == "unavailable" || item.Presence == "offline" {
+			style = lipgloss.NewStyle().Foreground(m.theme.RosterOffline)
+		}
 		if i == m.rosterCursor {
 			style = style.Bold(true).Background(m.theme.Selection).Foreground(m.theme.Foreground)
 		}
@@ -1050,17 +1384,6 @@ func presenceMarker(p string) string {
 		return "⊗"
 	default:
 		return "○"
-	}
-}
-
-func presenceColor(t ui.Theme, p string) lipgloss.Color {
-	switch p {
-	case "available", "":
-		return t.RosterActive
-	case "away", "xa", "dnd":
-		return t.RosterAway
-	default:
-		return t.RosterOffline
 	}
 }
 
@@ -1091,7 +1414,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 1)
+	text := `NuriX Help (Phase 2)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1103,10 +1426,11 @@ r          Toggle roster
 q/Ctrl+C   Quit
 
 Palette: Connect, Reconnect, Join/Leave Room,
-Fetch History, Upload File, Block/Unblock,
-Correct Last, Mark Displayed
+Bookmarks, History, Upload, Block, Search,
+Ad-Hoc, Avatar, Correct, Mark Displayed
 
-/me action   action-line rendering
+Styled *bold* _italic_ and colored nicks
+Auto-reconnect after unexpected disconnect
 Password: prompt or NURIX_PASSWORD`
 	return box.Render(text)
 }

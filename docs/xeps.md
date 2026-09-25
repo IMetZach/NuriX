@@ -30,6 +30,21 @@ Living list of XMPP extensions. Update as features land.
 | [XEP-0333](https://xmpp.org/extensions/xep-0333.html) Displayed Markers | yes | Send/receive displayed |
 | [XEP-0245](https://xmpp.org/extensions/xep-0245.html) The /me Command | yes | `* nick action` rendering |
 
+## Phase 2 (Polish)
+
+| Spec | Status | Notes |
+|------|--------|-------|
+| [XEP-0402](https://xmpp.org/extensions/xep-0402.html) PEP Native Bookmarks | yes | Fetch/publish/delete; auto-join |
+| [XEP-0393](https://xmpp.org/extensions/xep-0393.html) Message Styling | yes | Bold/italic/strike/pre/quote via lipgloss |
+| [XEP-0392](https://xmpp.org/extensions/xep-0392.html) Consistent Color Generation | yes | Roster + MUC nick colors |
+| [XEP-0050](https://xmpp.org/extensions/xep-0050.html) Ad-Hoc Commands | yes | Discover + execute no-form commands |
+| [XEP-0054](https://xmpp.org/extensions/xep-0054.html) vcard-temp | yes | PHOTO fetch → avatar cache |
+| [XEP-0084](https://xmpp.org/extensions/xep-0084.html) User Avatar | partial | Cache path + roster glyph (no PEP avatar yet) |
+| [XEP-0092](https://xmpp.org/extensions/xep-0092.html) Software Version | yes | Respond as `nurix` |
+| [XEP-0202](https://xmpp.org/extensions/xep-0202.html) Entity Time | yes | Respond with local time |
+
+Local SQLite message store + search under `$XDG_CACHE_HOME/nurix/messages.db`. Auto-reconnect with exponential backoff after unexpected disconnect.
+
 ## Later
 
-See `xmpp-tui-client-plan.md` for Phase 2+ (bookmarks, styling, OMEMO, etc.).
+See `xmpp-tui-client-plan.md` for Phase 3+ (OMEMO, OX, etc.).

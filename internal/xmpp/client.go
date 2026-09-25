@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,10 @@ import (
 	"mellium.im/xmpp/roster"
 	"mellium.im/xmpp/stanza"
 	"mellium.im/xmpp/upload"
+	"mellium.im/xmpp/version"
+	"mellium.im/xmpp/xtime"
+
+	"gitlab.com/nurinet/nurix/internal/storage"
 )
 
 // Client wraps a mellium XMPP session for Phase 1.
@@ -150,6 +155,8 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	m := mux.New(
 		stanza.NSClient,
 		ping.Handle(),
+		version.Handle(version.Query{Name: "nurix", Version: "0.2.0", OS: runtime.GOOS}),
+		xtime.Handle(xtime.Handler{}),
 		receipts.Handle(rcpts),
 		carbons.Handle(carbons.Handler{F: c.handleCarbon}),
 		history.Handle(histHandler),
@@ -228,6 +235,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 
 	c.startKeepalive(ctx)
 	c.emit(Event{Type: EventConnected, Message: "connected as " + session.LocalAddr().String()})
+	go c.AutoJoinBookmarks(ctx)
 	return nil
 }
 
@@ -318,6 +326,7 @@ func (c *Client) fetchRoster(ctx context.Context) error {
 		c.roster[key] = &RosterItem{
 			JID: key, Name: item.Name, Subscription: item.Subscription,
 			Groups: item.Group, Presence: "unavailable",
+			HasAvatar: storage.HasAvatar(key),
 		}
 	}
 	if err := iter.Err(); err != nil {

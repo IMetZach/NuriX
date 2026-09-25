@@ -220,13 +220,13 @@ nurix/                              # Repository / module root
 - [ ] Expand Command Palette with real actions
 
 ### Phase 2 – Polish
-- [ ] Bookmarks + auto-join
-- [ ] Ad-Hoc Commands integration
-- [ ] Avatars (download)
-- [ ] Message styling rendering
-- [ ] Consistent nick colors
-- [ ] Better error handling + reconnect UX
-- [ ] Local message storage / search
+- [x] Bookmarks + auto-join
+- [x] Ad-Hoc Commands integration
+- [x] Avatars (download)
+- [x] Message styling rendering
+- [x] Consistent nick colors
+- [x] Better error handling + reconnect UX
+- [x] Local message storage / search
 
 ### Phase 3 – Encryption
 - [ ] OMEMO integration (start with 1:1)
