@@ -1,0 +1,23 @@
+# ~/.config/nurix/config.toml
+
+[ui]
+theme = "monokai-neon"
+roster_width = 30
+show_avatars = false
+message_style = true
+
+[keybindings]
+command_palette = "ctrl+p"
+next_chat = "ctrl+n"
+help = "?"
+
+[[accounts]]
+jid = "user@example.com"
+# password: prompted at connect, or set NURIX_PASSWORD
+resource = "nurix"
+priority = 5
+
+[features]
+omemo = false
+http_upload = false
+mam = false

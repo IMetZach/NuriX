@@ -1,0 +1,27 @@
+{
+    "name": "Nurix",
+    "dockerFile": "Dockerfile",
+    "context": "../",
+    "remoteUser": "vscode",
+    "containerUser": "vscode",
+    "runArgs": [
+        "--name=Nurix",
+        "--hostname=Nurix"
+    ],
+    "mounts": [
+        "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached",
+        "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,consistency=cached"
+    ],
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+    "workspaceFolder": "/workspace",
+    "customizations": {
+        "vscode": {
+        "extensions": [
+            "golang.go",
+            "ms-azuretools.vscode-docker",
+            "ms-vscode-remote.remote-ssh-edit",
+            "redhat.vscode-yaml"
+        ]
+        }
+    }
+}

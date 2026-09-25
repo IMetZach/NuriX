@@ -1,0 +1,53 @@
+# Binaries
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+nurix
+
+# Test / coverage
+*.test
+*.out
+coverage.out
+coverage.html
+*.coverprofile
+profile.cov
+
+# Go workspace (local)
+go.work
+go.work.sum
+
+# Dependency / build cache (if ever vendored locally by mistake)
+# vendor/  # uncomment if you do not commit vendor/
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs / local runtime
+*.log
+tmp/
+temp/
+
+# Live reload
+.air.toml
+tmp/air/
+
+# OS
+.Spotlight-V100
+.Trashes
