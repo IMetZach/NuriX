@@ -4,15 +4,17 @@
 
 A modern XMPP (Jabber) terminal client written in pure Go. Part of the [NuriNet](https://gitlab.com/nurinet) suite.
 
-## Features (Phase 6)
+## Features (Phase 7)
 
 - Bubble Tea TUI: roster (+ rooms), chat buffer, status bar
 - VSCode-style Command Palette (`Ctrl+P`)
 - XDG config under `~/.config/nurix/`
+- Own presence (available/away/xa/dnd) + status text; unread roster badges
 - 1:1 messaging with carbons, receipts, chat states, corrections, markers
-- MUC join/leave, invites, subjects; PEP bookmarks + auto-join; MUC MAM + self-ping
-- MUC roster: single room entry, nick attribution, in-room participant list
-- Occupant IDs, Last Activity, Attention (nudge), PEP/vcard avatars
+- MUC join/leave, invites (send/receive), subjects; PEP bookmarks + auto-join
+- MAM history + RSM “Fetch More History”; MUC MAM + self-ping
+- MUC roster: single room entry, nick attribution, participant list
+- Occupant IDs, Last Activity, Attention, PEP mood, PEP/vcard avatars
 - Message styling (XEP-0393) and consistent nick colors (XEP-0392)
 - Ad-hoc commands, local SQLite search
 - **OMEMO 2** for 1:1 and non-anonymous MUC; **OX (OpenPGP)** secondary for 1:1

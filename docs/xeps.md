@@ -22,7 +22,7 @@ Living list of XMPP extensions. Update as features land.
 | [XEP-0184](https://xmpp.org/extensions/xep-0184.html) Message Delivery Receipts | yes | Request on outbound; ✓ when received |
 | [XEP-0085](https://xmpp.org/extensions/xep-0085.html) Chat State Notifications | yes | composing / paused / active |
 | [XEP-0045](https://xmpp.org/extensions/xep-0045.html) Multi-User Chat | yes | Join/leave, subject, groupchat |
-| [XEP-0249](https://xmpp.org/extensions/xep-0249.html) Direct MUC Invitations | yes | Status + Join Room prompt |
+| [XEP-0249](https://xmpp.org/extensions/xep-0249.html) Direct MUC Invitations | yes | Receive + send (Phase 7 palette) |
 | [XEP-0313](https://xmpp.org/extensions/xep-0313.html) MAM | yes | Lazy 1:1 fetch (page 50) |
 | [XEP-0363](https://xmpp.org/extensions/xep-0363.html) HTTP File Upload | yes | Disco + upload + send URL |
 | [XEP-0191](https://xmpp.org/extensions/xep-0191.html) Blocking Command | yes | Block/unblock/list |
@@ -83,6 +83,16 @@ OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME
 | Roster room dedupe | yes | Joined rooms listed once from `c.rooms` |
 | MUC nick attribution | yes | Resource nick in chat; occupant-id never used as label |
 | In-room participants | yes | Display-only list under roster when room focused |
+
+## Phase 7 (Daily-driver UX)
+
+| Spec / Area | Status | Notes |
+|------|--------|-------|
+| Own presence / status | yes | Palette Set Available/Away/XA/DND + status text |
+| [XEP-0059](https://xmpp.org/extensions/xep-0059.html) RSM | yes | Fetch More History via mellium paging |
+| [XEP-0249](https://xmpp.org/extensions/xep-0249.html) Direct invite (outbound) | yes | Palette Invite to Room |
+| Roster unread badges | yes | Count when unfocused; clear on select |
+| [XEP-0107](https://xmpp.org/extensions/xep-0107.html) User Mood | yes | PEP publish/fetch; advertised in caps |
 
 Integration: `make test-integration` (build tag `integration`; needs Prosody + env — see `docker-compose.prosody.yml`).
 

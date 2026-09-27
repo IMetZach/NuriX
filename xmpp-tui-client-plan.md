@@ -252,6 +252,13 @@ nurix/                              # Repository / module root
 - [x] **MUC chat shows numerical ID instead of nick** — Investigate attribution: ensure groupchat lines use `From` resource (MUC nick), not occupant-id / bare JID / device id; cover live, carbons, and MAM paths; add a regression test with nick + occupant-id present.
 - [x] **No in-room participant list** — Occupants are tracked (`occupants` / `occupantIDs`) but never rendered. When active chat is a room, show a participant list (roster subsection or side pane): nick, presence, optional real JID when non-anonymous.
 
+### Phase 7 – Daily-driver UX
+- [x] Own presence / status (available, away, xa, dnd + status text)
+- [x] MAM RSM pagination (Fetch More History)
+- [x] Outbound MUC direct invite (XEP-0249)
+- [x] Roster unread badges
+- [x] PEP User Mood (XEP-0107)
+
 ### Continuous
 - [x] Document every supported XEP in `docs/xeps.md`
 - [x] Keep a “Supported XEPs” section in README (Profanity style)

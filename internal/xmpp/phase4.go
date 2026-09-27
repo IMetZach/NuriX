@@ -13,7 +13,6 @@ import (
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/disco"
 	"mellium.im/xmpp/disco/info"
-	xmppcrypto "mellium.im/xmpp/crypto"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/mux"
 	"mellium.im/xmpp/ping"
@@ -86,6 +85,7 @@ func (n nurixFeatures) ForFeatures(node string, f func(info.Feature) error) erro
 		"urn:xmpp:bookmarks:1",
 		nsAttention,
 		nsOccupantID,
+		nsMood,
 	}
 	if n.omemo {
 		feats = append(feats, nxomemo.NS)
@@ -118,24 +118,7 @@ func (c *Client) capsOpts() []mux.Option {
 }
 
 func (c *Client) sendCapsPresence(ctx context.Context, session *xmpp.Session) {
-	c.mu.Lock()
-	omemoOn, oxOn := c.omemoWanted, c.oxWanted
-	c.mu.Unlock()
-	nf := nurixFeatures{omemo: omemoOn, ox: oxOn}
-	var features []info.Feature
-	_ = nf.ForFeatures("", func(f info.Feature) error {
-		features = append(features, f)
-		return nil
-	})
-	var idents []info.Identity
-	_ = nf.ForIdentities("", func(i info.Identity) error {
-		idents = append(idents, i)
-		return nil
-	})
-	di := disco.Info{Identity: idents, Features: features}
-	ver := di.Hash(sha1.New())
-	caps := disco.Caps{Hash: xmppcrypto.SHA1, Node: capsNode, Ver: ver}
-	_ = session.Send(ctx, stanza.Presence{Type: stanza.AvailablePresence}.Wrap(caps.TokenReader()))
+	_ = c.sendPresenceWithCaps(ctx, session)
 }
 
 func (c *Client) handleOXMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {

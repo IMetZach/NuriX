@@ -72,6 +72,12 @@ type Client struct {
 	occupantIDs     map[string]map[string]string // room -> nick -> occupant-id
 	occupantNicks   map[string]map[string]string // room -> occupant-id -> nick
 	pendingOccupant map[string]string            // message ID -> occupant-id
+
+	// Phase 7: presence + MAM RSM
+	presenceShow   string // "", away, xa, dnd
+	presenceStatus string
+	mamOldest      map[string]string // conv bare -> oldest archive id (RSM first)
+	mamComplete    map[string]bool
 }
 
 type roomInfo struct {
@@ -93,6 +99,8 @@ func New(log *slog.Logger) *Client {
 		roomMeta:    make(map[string]*roomInfo),
 		blocked:     make(map[string]bool),
 		pendingBody: make(map[string]string),
+		mamOldest:   make(map[string]string),
+		mamComplete: make(map[string]bool),
 	}
 }
 
@@ -178,7 +186,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		stanza.NSClient,
 		append([]mux.Option{
 			ping.Handle(),
-			version.Handle(version.Query{Name: "nurix", Version: "0.6.0", OS: runtime.GOOS}),
+			version.Handle(version.Query{Name: "nurix", Version: "0.7.0", OS: runtime.GOOS}),
 			xtime.Handle(xtime.Handler{}),
 			receipts.Handle(rcpts),
 			carbons.Handle(carbons.Handler{F: c.handleCarbon}),
@@ -956,52 +964,19 @@ func (c *Client) SetRoomSubject(ctx context.Context, roomJID, subject string) er
 	return nil
 }
 
-// FetchHistory loads MAM for a 1:1 conversation or MUC archive.
+// FetchHistory loads the latest MAM page for a 1:1 conversation or MUC archive.
 func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
 	c.mu.Lock()
-	session := c.session
-	handler := c.histHandler
-	domain := c.jid.Domain()
-	_, isRoom := c.rooms[withJID]
+	if c.mamOldest == nil {
+		c.mamOldest = make(map[string]string)
+	}
+	if c.mamComplete == nil {
+		c.mamComplete = make(map[string]bool)
+	}
+	delete(c.mamOldest, withJID)
+	delete(c.mamComplete, withJID)
 	c.mu.Unlock()
-	if session == nil || handler == nil {
-		return fmt.Errorf("not connected")
-	}
-	with, err := jid.Parse(withJID)
-	if err != nil {
-		return err
-	}
-	archive := domain
-	q := history.Query{With: with.Bare(), Limit: 50, Last: true}
-	if isRoom {
-		archive = with.Bare()
-		q = history.Query{Limit: 50, Last: true}
-	}
-	iter := handler.Fetch(ctx, q, archive, session)
-	defer iter.Close()
-	var count int
-	for iter.Next() {
-		msg, payload, err := decodeInnerMessage(iter.Current())
-		if err != nil || payload.Body == "" {
-			msg, payload, err = decodeMAMResult(iter.Current())
-			if err != nil || payload.Body == "" {
-				continue
-			}
-		}
-		cm := c.chatFrom(msg, payload, bareString(msg.From) == bareString(c.jid))
-		cm.IsHistory = true
-		cm.ConvJID = with.Bare().String()
-		if isRoom {
-			cm.IsMUC = true
-		}
-		c.emit(Event{Type: EventMessage, Chat: cm})
-		count++
-	}
-	if err := iter.Err(); err != nil {
-		return err
-	}
-	c.emit(Event{Type: EventStatus, Message: fmt.Sprintf("history: %d messages", count)})
-	return nil
+	return c.fetchHistoryPage(ctx, withJID, false)
 }
 
 func decodeMAMResult(r xml.TokenReader) (stanza.Message, parsedPayload, error) {

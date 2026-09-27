@@ -45,6 +45,9 @@ const (
 	promptSearch
 	promptAdhoc
 	promptRegenConfirm
+	promptStatusText
+	promptInvite
+	promptMood
 )
 
 type storedMsg struct {
@@ -110,6 +113,8 @@ type Model struct {
 	manualDisconnect  bool
 	reconnecting      bool
 	reconnectAttempt  int
+	unread            map[string]int
+	ownPresence       string // show value for status bar
 }
 
 // New constructs the app model.
@@ -145,6 +150,8 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 		status:        "ready — Ctrl+P palette, ? help",
 		messages:      make(map[string][]storedMsg),
 		lastOutID:     make(map[string]string),
+		unread:        make(map[string]int),
+		ownPresence:   "online",
 		viewport:      viewport.New(40, 10),
 		input:         in,
 		paletteQuery:  pq,
@@ -171,7 +178,17 @@ func (m *Model) registerCommands() {
 		{ID: "leave-room", Title: "Leave Room", Description: "Leave the active MUC", Category: "Room", Aliases: []string{"leave"}},
 		{ID: "set-subject", Title: "Set Subject", Description: "Set active room subject", Category: "Room"},
 		{ID: "fetch-history", Title: "Fetch History", Description: "Load MAM history for active chat", Category: "Chat", Aliases: []string{"mam", "history"}},
+		{ID: "fetch-more-history", Title: "Fetch More History", Description: "Load older MAM page (RSM)", Category: "Chat"},
 		{ID: "upload-file", Title: "Upload File", Description: "HTTP upload a file to active chat", Category: "Chat", Aliases: []string{"upload"}},
+		{ID: "invite-room", Title: "Invite to Room", Description: "Send direct MUC invite for active room", Category: "Room"},
+		{ID: "presence-available", Title: "Set Available", Description: "Set presence to available/online", Category: "Account"},
+		{ID: "presence-away", Title: "Set Away", Description: "Set presence to away", Category: "Account"},
+		{ID: "presence-xa", Title: "Set Extended Away", Description: "Set presence to xa", Category: "Account"},
+		{ID: "presence-dnd", Title: "Set Do Not Disturb", Description: "Set presence to dnd", Category: "Account"},
+		{ID: "set-status-text", Title: "Set Status Text", Description: "Set free-form presence status text", Category: "Account"},
+		{ID: "set-mood", Title: "Set Mood", Description: "Publish PEP User Mood (XEP-0107)", Category: "XEP"},
+		{ID: "clear-mood", Title: "Clear Mood", Description: "Clear published PEP mood", Category: "XEP"},
+		{ID: "fetch-mood", Title: "Fetch Contact Mood", Description: "Fetch active contact PEP mood", Category: "XEP"},
 		{ID: "block", Title: "Block JID", Description: "Add a JID to the blocklist", Category: "Account"},
 		{ID: "unblock", Title: "Unblock JID", Description: "Remove a JID from the blocklist", Category: "Account"},
 		{ID: "show-blocklist", Title: "Show Blocklist", Description: "List blocked JIDs", Category: "Account"},
@@ -261,10 +278,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else if msg.ok != "" {
 			m.status = msg.ok
+			if strings.HasPrefix(msg.ok, "presence: ") {
+				m.ownPresence = strings.TrimPrefix(msg.ok, "presence: ")
+			}
 			if msg.ok == "connected" || msg.ok == "reconnected" {
 				m.reconnecting = false
 				m.reconnectAttempt = 0
 				m.manualDisconnect = false
+				m.ownPresence = "online"
 			}
 		}
 		return m, nil
@@ -460,6 +481,47 @@ func (m Model) finishPrompt(kind promptKind, val string) (tea.Model, tea.Cmd) {
 			}
 			return doneMsg{ok: "omemo keys regenerated"}
 		}
+	case promptStatusText:
+		show, _ := m.client.CurrentPresence()
+		return m, func() tea.Msg {
+			err := client.SetPresence(ctx, show, val)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "status text updated"}
+		}
+	case promptInvite:
+		if val == "" {
+			m.status = "invitee JID required"
+			return m, nil
+		}
+		if m.activeJID == "" || !m.client.IsJoinedRoom(m.activeJID) {
+			m.status = "select a joined room first"
+			return m, nil
+		}
+		room := m.activeJID
+		return m, func() tea.Msg {
+			err := client.InviteToRoom(ctx, room, val, "")
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "invited " + val}
+		}
+	case promptMood:
+		parts := strings.Fields(val)
+		mood := ""
+		text := ""
+		if len(parts) > 0 {
+			mood = parts[0]
+			text = strings.TrimSpace(strings.TrimPrefix(val, parts[0]))
+		}
+		return m, func() tea.Msg {
+			err := client.SetMood(ctx, mood, text)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "mood published"}
+		}
 	}
 	return m, nil
 }
@@ -632,6 +694,9 @@ func (m *Model) selectRoster() tea.Cmd {
 	}
 	m.activeJID = m.roster[m.rosterCursor].JID
 	m.peerState = ""
+	if m.unread != nil {
+		delete(m.unread, m.activeJID)
+	}
 	m.refreshOccupants()
 	m.loadLocalHistory(m.activeJID)
 	m.refreshChat()
@@ -752,9 +817,11 @@ func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 		m.reconnecting = false
 		m.reconnectAttempt = 0
 		m.manualDisconnect = false
+		m.ownPresence = "online"
 		m.status = ev.Message
 	case xmppclient.EventDisconnected:
 		m.connected = false
+		m.ownPresence = "offline"
 		m.status = ev.Message
 		if m.manualDisconnect {
 			m.reconnecting = false
@@ -814,6 +881,18 @@ func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 		}
 	case xmppclient.EventMessage:
 		m.storeMessage(ev.Chat)
+		if !ev.Chat.Out && !ev.Chat.IsHistory {
+			key := ev.Chat.ConvJID
+			if key == "" {
+				key = ev.Chat.From
+			}
+			if key != "" && key != m.activeJID {
+				if m.unread == nil {
+					m.unread = make(map[string]int)
+				}
+				m.unread[key]++
+			}
+		}
 	case xmppclient.EventMessageUpdate:
 		m.updateMessage(ev.Chat)
 	case xmppclient.EventAttention:
@@ -969,6 +1048,18 @@ func displayName(item xmppclient.RosterItem) string {
 	return item.JID
 }
 
+func (m Model) setPresenceCmd(show, status string) (tea.Model, tea.Cmd) {
+	client, ctx := m.client, m.ctx
+	return m, func() tea.Msg {
+		err := client.SetPresence(ctx, show, status)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		label := xmppclient.PresenceLabel(show)
+		return doneMsg{ok: "presence: " + label}
+	}
+}
+
 func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "quit":
@@ -1035,6 +1126,80 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 				return doneMsg{err: err}
 			}
 			return doneMsg{ok: "history loaded"}
+		}
+	case "fetch-more-history":
+		if m.activeJID == "" {
+			m.status = "select a chat first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		m.status = "fetching more history…"
+		return m, func() tea.Msg {
+			err := client.FetchMoreHistory(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "more history loaded"}
+		}
+	case "invite-room":
+		if m.activeJID == "" || !m.client.IsJoinedRoom(m.activeJID) {
+			m.status = "select a joined room first"
+			return m, nil
+		}
+		m.prompt = promptInvite
+		m.promptHint = "invitee JID"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.SetValue("")
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "presence-available":
+		return m.setPresenceCmd("", "")
+	case "presence-away":
+		return m.setPresenceCmd("away", "")
+	case "presence-xa":
+		return m.setPresenceCmd("xa", "")
+	case "presence-dnd":
+		return m.setPresenceCmd("dnd", "")
+	case "set-status-text":
+		m.prompt = promptStatusText
+		m.promptHint = "presence status text"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		_, st := m.client.CurrentPresence()
+		m.promptIn.SetValue(st)
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "set-mood":
+		m.prompt = promptMood
+		m.promptHint = "mood [text] (e.g. happy coffee)"
+		m.promptIn.EchoMode = textinput.EchoNormal
+		m.promptIn.SetValue("")
+		m.promptIn.Focus()
+		return m, textinput.Blink
+	case "clear-mood":
+		client, ctx := m.client, m.ctx
+		return m, func() tea.Msg {
+			err := client.SetMood(ctx, "", "")
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "mood cleared"}
+		}
+	case "fetch-mood":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			mood, text, err := client.FetchMood(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			msg := "mood " + jid + ": " + mood
+			if text != "" {
+				msg += " — " + text
+			}
+			return doneMsg{ok: msg}
 		}
 	case "upload-file":
 		if !m.client.UploadAvailable() {
@@ -1542,7 +1707,18 @@ func (m Model) viewMain() string {
 	}
 	conn, connColor := "offline", m.theme.RosterOffline
 	if m.connected {
-		conn, connColor = "online", m.theme.RosterActive
+		label := m.ownPresence
+		if label == "" {
+			label = "online"
+		}
+		conn = label
+		connColor = m.theme.RosterActive
+		switch label {
+		case "away", "xa":
+			connColor = m.theme.RosterAway
+		case "dnd":
+			connColor = m.theme.RosterOffline
+		}
 	}
 	crypto := ""
 	if m.client.OMEMOEnabled() && m.client.OXEnabled() {
@@ -1601,6 +1777,9 @@ func (m Model) viewRoster(width int) string {
 			avatar = "·"
 		}
 		line := fmt.Sprintf("%s%s %s", marker, avatar, name)
+		if n := m.unread[item.JID]; n > 0 {
+			line = fmt.Sprintf("%s (%d)", line, n)
+		}
 		colorKey := item.JID
 		if item.IsRoom {
 			colorKey = name
@@ -1690,7 +1869,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 6)
+	text := `NuriX Help (Phase 7)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1701,9 +1880,9 @@ e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
-MUC: one room entry; Participants list when focused
-Palette: Last Activity, Send Attention, Fetch Avatar
-Crypto: OMEMO 1:1+MUC, OX OpenPGP
+Presence / Mood / Invite / Fetch More History in palette
+MUC: Participants list when room focused
+Unread counts on roster for unfocused chats
 
 🔒 encrypted   🔓 plaintext   ⚠ undecryptable
 features.omemo / features.ox in config
