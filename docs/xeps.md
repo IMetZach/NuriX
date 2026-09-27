@@ -10,7 +10,7 @@ Living list of XMPP extensions. Update as features land.
 | RFC 6121 (IM) | yes | Roster, presence, 1:1 chat |
 | [XEP-0199](https://xmpp.org/extensions/xep-0199.html) XMPP Ping | yes | Respond + keepalive ticker |
 | [XEP-0030](https://xmpp.org/extensions/xep-0030.html) Service Discovery | partial | Used for HTTP upload discovery |
-| [XEP-0115](https://xmpp.org/extensions/xep-0115.html) Entity Capabilities | planned | |
+| [XEP-0115](https://xmpp.org/extensions/xep-0115.html) Entity Capabilities | yes | Caps in presence + disco#info |
 | [XEP-0198](https://xmpp.org/extensions/xep-0198.html) Stream Management | deferred | Not in mellium; reconnect UX instead |
 | [XEP-0203](https://xmpp.org/extensions/xep-0203.html) Delayed Delivery | yes | Timestamps on delayed/history messages |
 
@@ -39,7 +39,7 @@ Living list of XMPP extensions. Update as features land.
 | [XEP-0392](https://xmpp.org/extensions/xep-0392.html) Consistent Color Generation | yes | Roster + MUC nick colors |
 | [XEP-0050](https://xmpp.org/extensions/xep-0050.html) Ad-Hoc Commands | yes | Discover + execute no-form commands |
 | [XEP-0054](https://xmpp.org/extensions/xep-0054.html) vcard-temp | yes | PHOTO fetch → avatar cache |
-| [XEP-0084](https://xmpp.org/extensions/xep-0084.html) User Avatar | partial | Cache path + roster glyph (no PEP avatar yet) |
+| [XEP-0084](https://xmpp.org/extensions/xep-0084.html) User Avatar | yes | PEP metadata+data; vcard-temp fallback |
 | [XEP-0092](https://xmpp.org/extensions/xep-0092.html) Software Version | yes | Respond as `nurix` |
 | [XEP-0202](https://xmpp.org/extensions/xep-0202.html) Entity Time | yes | Respond with local time |
 
@@ -66,6 +66,18 @@ OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME
 | [XEP-0313](https://xmpp.org/extensions/xep-0313.html) MAM (MUC) | yes | Fetch History targets room archive |
 | [XEP-0410](https://xmpp.org/extensions/xep-0410.html) MUC Self-Ping | yes | Periodic ping; status on failure |
 
+## Phase 5 (Modern extras)
+
+| Spec | Status | Notes |
+|------|--------|-------|
+| [XEP-0421](https://xmpp.org/extensions/xep-0421.html) Occupant Identifiers | yes | Track nick↔id; status on nick change |
+| [XEP-0012](https://xmpp.org/extensions/xep-0012.html) Last Activity | yes | Palette → Last Activity |
+| [XEP-0224](https://xmpp.org/extensions/xep-0224.html) Attention | yes | Send/receive nudge; terminal bell |
+| [XEP-0084](https://xmpp.org/extensions/xep-0084.html) User Avatar | yes | Full PEP fetch (see Phase 2 row) |
+| Jingle (detect) | partial | `session-initiate` → unsupported status; feature-not-implemented reply |
+
+Integration: `make test-integration` (build tag `integration`; needs Prosody + env — see `docker-compose.prosody.yml`).
+
 ## Later
 
-See `xmpp-tui-client-plan.md` for Stream Management, IBB, Jingle, etc.
+See `xmpp-tui-client-plan.md` for Stream Management, IBB, full Jingle A/V, etc.

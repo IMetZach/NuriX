@@ -239,10 +239,18 @@ nurix/                              # Repository / module root
 - [x] MUC MAM history
 - [x] MUC Self-Ping (XEP-0410)
 
+### Phase 5 – Modern extras & quality
+- [x] Occupant IDs (XEP-0421)
+- [x] Last Activity (XEP-0012)
+- [x] Attention (XEP-0224)
+- [x] PEP User Avatar (XEP-0084) + vcard fallback
+- [x] Jingle session-initiate detection (no A/V)
+- [x] Prosody integration smoke test harness (`make test-integration`)
+
 ### Continuous
-- [ ] Document every supported XEP in `docs/xeps.md`
-- [ ] Keep a “Supported XEPs” section in README (Profanity style)
-- [ ] Unit + integration tests
+- [x] Document every supported XEP in `docs/xeps.md`
+- [x] Keep a “Supported XEPs” section in README (Profanity style)
+- [x] Unit + integration tests (integration gated by `NURIX_INTEGRATION=1`)
 - [ ] Keep `internal/config` and `internal/ui` packages designed for sharing with nurimat / nuriwire / soripulse
 
 ---

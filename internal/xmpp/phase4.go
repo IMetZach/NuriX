@@ -84,6 +84,8 @@ func (n nurixFeatures) ForFeatures(node string, f func(info.Feature) error) erro
 		"urn:xmpp:mam:2",
 		"http://jabber.org/protocol/muc",
 		"urn:xmpp:bookmarks:1",
+		nsAttention,
+		nsOccupantID,
 	}
 	if n.omemo {
 		feats = append(feats, nxomemo.NS)

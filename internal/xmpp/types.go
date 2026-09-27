@@ -23,6 +23,7 @@ const (
 	EventInvite
 	EventBlocklist
 	EventBookmarks
+	EventAttention
 )
 
 // RosterItem is a contact or room shown in the roster pane.
@@ -54,17 +55,18 @@ type ChatMessage struct {
 	ConvJID   string // conversation key (bare JID or room bare)
 	From      string
 	To        string
-	Nick      string
-	Body      string
-	Out       bool
-	Carbon    bool
-	IsMUC     bool
-	IsHistory bool
-	IsMe      bool
-	IsURL     bool
-	Time      time.Time
-	Receipt   string // "", "requested", "received"
-	Displayed bool
+	Nick       string
+	OccupantID string // XEP-0421 when present
+	Body       string
+	Out        bool
+	Carbon     bool
+	IsMUC      bool
+	IsHistory  bool
+	IsMe       bool
+	IsURL      bool
+	Time       time.Time
+	Receipt    string // "", "requested", "received"
+	Displayed  bool
 
 	// Encryption (OMEMO)
 	Encrypted     bool // ciphertext was OMEMO

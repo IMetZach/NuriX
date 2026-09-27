@@ -182,8 +182,10 @@ func (m *Model) registerCommands() {
 		{ID: "search-messages", Title: "Search Messages", Description: "Search local message store", Category: "Chat", Aliases: []string{"search"}},
 		{ID: "list-adhoc", Title: "List Ad-Hoc Commands", Description: "Discover ad-hoc commands on account domain", Category: "XEP"},
 		{ID: "run-adhoc", Title: "Run Ad-Hoc Command", Description: "Execute ad-hoc command (node on domain)", Category: "XEP"},
-		{ID: "fetch-avatar", Title: "Fetch Avatar", Description: "Download vcard photo for active contact", Category: "Chat"},
+		{ID: "fetch-avatar", Title: "Fetch Avatar", Description: "Download PEP/vcard avatar for active contact", Category: "Chat"},
 		{ID: "view-avatar", Title: "View Avatar Path", Description: "Show cached avatar path for active contact", Category: "Chat"},
+		{ID: "last-activity", Title: "Last Activity", Description: "Query idle/last-seen for active contact", Category: "Chat"},
+		{ID: "send-attention", Title: "Send Attention", Description: "Nudge the active contact (XEP-0224)", Category: "Chat"},
 		{ID: "omemo-fingerprint", Title: "Show Fingerprints", Description: "Local + active contact OMEMO fingerprints", Category: "Crypto"},
 		{ID: "omemo-verify", Title: "Verify Contact", Description: "Mark active contact identity as trusted", Category: "Crypto"},
 		{ID: "omemo-distrust", Title: "Distrust Contact", Description: "Mark active contact identity as untrusted", Category: "Crypto"},
@@ -799,6 +801,12 @@ func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 		m.storeMessage(ev.Chat)
 	case xmppclient.EventMessageUpdate:
 		m.updateMessage(ev.Chat)
+	case xmppclient.EventAttention:
+		m.status = ev.Message
+		return func() tea.Msg {
+			_, _ = fmt.Fprint(os.Stderr, "\a")
+			return nil
+		}
 	}
 	return nil
 }
@@ -1169,7 +1177,7 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		}
 		jid, client, ctx := m.activeJID, m.client, m.ctx
 		return m, func() tea.Msg {
-			path, err := client.FetchVCardAvatar(ctx, jid)
+			path, err := client.FetchAvatar(ctx, jid)
 			if err != nil {
 				return doneMsg{err: err}
 			}
@@ -1187,6 +1195,31 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		}
 		m.status = "avatar: " + path
 		return m, nil
+	case "last-activity":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			r, err := client.QueryLastActivity(ctx, jid)
+			if err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "last activity " + jid + ": " + xmppclient.FormatLastActivity(r)}
+		}
+	case "send-attention":
+		if m.activeJID == "" {
+			m.status = "select a contact first"
+			return m, nil
+		}
+		jid, client, ctx := m.activeJID, m.client, m.ctx
+		return m, func() tea.Msg {
+			if err := client.SendAttention(ctx, jid); err != nil {
+				return doneMsg{err: err}
+			}
+			return doneMsg{ok: "attention sent to " + jid}
+		}
 	case "omemo-fingerprint":
 		if !m.client.OMEMOEnabled() {
 			m.status = "omemo disabled — set features.omemo=true"
@@ -1602,7 +1635,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 4)
+	text := `NuriX Help (Phase 5)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1613,9 +1646,9 @@ e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
-Crypto: OMEMO 1:1+MUC, OX OpenPGP (palette)
-Fetch History works for rooms (MUC MAM)
-MUC self-ping detects silent disconnects
+Palette: Last Activity, Send Attention, Fetch Avatar
+Crypto: OMEMO 1:1+MUC, OX OpenPGP
+Occupant IDs + Jingle call detect (status only)
 
 🔒 encrypted   🔓 plaintext   ⚠ undecryptable
 features.omemo / features.ox in config

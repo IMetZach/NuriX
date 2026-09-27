@@ -2,7 +2,7 @@ APP := nurix
 MODULE := gitlab.com/nurinet/nurix
 CMD := ./cmd/nurix
 
-.PHONY: build run test lint tidy clean
+.PHONY: build run test test-integration lint tidy clean
 
 build:
 	go build -o bin/$(APP) $(CMD)
@@ -12,6 +12,9 @@ run: build
 
 test:
 	go test ./...
+
+test-integration:
+	go test -tags=integration -count=1 ./test/integration/...
 
 lint:
 	@command -v golangci-lint >/dev/null 2>&1 && golangci-lint run ./... || go vet ./...

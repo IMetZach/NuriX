@@ -66,6 +66,11 @@ type Client struct {
 	oxWanted    bool
 	oxStore     *ox.Store
 	occupants   map[string]map[string]string // room bare -> nick -> real bare JID
+
+	// XEP-0421 occupant IDs
+	occupantIDs     map[string]map[string]string // room -> nick -> occupant-id
+	occupantNicks   map[string]map[string]string // room -> occupant-id -> nick
+	pendingOccupant map[string]string            // message ID -> occupant-id
 }
 
 // New creates a client.
@@ -164,7 +169,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		stanza.NSClient,
 		append([]mux.Option{
 			ping.Handle(),
-			version.Handle(version.Query{Name: "nurix", Version: "0.4.0", OS: runtime.GOOS}),
+			version.Handle(version.Query{Name: "nurix", Version: "0.5.0", OS: runtime.GOOS}),
 			xtime.Handle(xtime.Handler{}),
 			receipts.Handle(rcpts),
 			carbons.Handle(carbons.Handler{F: c.handleCarbon}),
@@ -209,7 +214,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 			mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
 			mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 			roster.Handle(roster.Handler{Push: c.handleRosterPush}),
-		}, c.capsOpts()...)...,
+		}, append(c.capsOpts(), c.phase5MuxOpts()...)...)...,
 	)
 
 	go func() {
@@ -523,6 +528,7 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 	from := bareString(msg.From)
 	to := bareString(msg.To)
 	nick := ""
+	oid := ""
 	conv := from
 	if out {
 		conv = to
@@ -532,6 +538,15 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 		conv = msg.From.Bare().String()
 		if out {
 			conv = msg.To.Bare().String()
+		}
+		if msg.ID != "" {
+			c.mu.Lock()
+			oid = c.pendingOccupant[msg.ID]
+			delete(c.pendingOccupant, msg.ID)
+			c.mu.Unlock()
+		}
+		if oid == "" && nick != "" {
+			oid = c.occupantIDForNick(conv, nick)
 		}
 	}
 	ts := time.Now()
@@ -545,7 +560,7 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 	}
 	return ChatMessage{
 		ID: msg.ID, ReplaceID: payload.ReplaceID, ConvJID: conv,
-		From: from, To: to, Nick: nick, Body: body, Out: out,
+		From: from, To: to, Nick: nick, OccupantID: oid, Body: body, Out: out,
 		IsMUC: isMUC, IsMe: isMeCommand(body), IsURL: isHTTPURL(body),
 		Time: ts, Receipt: receipt,
 	}
@@ -557,7 +572,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		return nil
 	}
 	nick := p.From.Resourcepart()
-	show, status, realJID := "", "", ""
+	show, status, realJID, oid := "", "", "", ""
 	d := xml.NewTokenDecoder(t)
 	for {
 		tok, err := d.Token()
@@ -581,6 +596,9 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 			}
 		case el.Name.Space == "http://jabber.org/protocol/muc#user" && el.Name.Local == "x":
 			realJID = parseMUCUserItem(d, el)
+		case el.Name.Space == nsOccupantID && el.Name.Local == "occupant-id":
+			oid = parseOccupantID(el)
+			_ = d.Skip()
 		default:
 			_ = d.Skip()
 		}
@@ -592,8 +610,14 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 	if isRoom && nick != "" {
 		if p.Type == stanza.UnavailablePresence {
 			c.trackOccupant(key, nick, "")
-		} else if realJID != "" {
-			c.trackOccupant(key, nick, realJID)
+			c.trackOccupantID(key, nick, "")
+		} else {
+			if realJID != "" {
+				c.trackOccupant(key, nick, realJID)
+			}
+			if oid != "" {
+				c.trackOccupantID(key, nick, oid)
+			}
 		}
 	}
 
@@ -1126,6 +1150,9 @@ func (c *Client) Disconnect() error {
 	c.oxStore = nil
 	c.rooms = make(map[string]*muc.Channel)
 	c.occupants = make(map[string]map[string]string)
+	c.occupantIDs = make(map[string]map[string]string)
+	c.occupantNicks = make(map[string]map[string]string)
+	c.pendingOccupant = make(map[string]string)
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()

@@ -1,0 +1,17 @@
+# Optional Prosody for nurix integration tests.
+# Usage:
+#   docker compose -f docker-compose.prosody.yml up -d
+#   NURIX_INTEGRATION=1 NURIX_TEST_JID=alice@localhost NURIX_TEST_PASSWORD=alice make test-integration
+
+services:
+  prosody:
+    image: prosody/prosody:latest
+    ports:
+      - "5222:5222"
+      - "5269:5269"
+    environment:
+      LOCAL: alice
+      PASSWORD: alice
+      DOMAIN: localhost
+    volumes:
+      - ./testdata/prosody.cfg.lua:/etc/prosody/prosody.cfg.lua:ro
