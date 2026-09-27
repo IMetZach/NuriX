@@ -24,6 +24,7 @@ const (
 	EventBlocklist
 	EventBookmarks
 	EventAttention
+	EventOccupants
 )
 
 // RosterItem is a contact or room shown in the roster pane.
@@ -81,6 +82,14 @@ type ChatStateEvent struct {
 	State string // active, composing, paused, inactive, gone
 }
 
+// OccupantInfo is a MUC participant for the TUI list.
+type OccupantInfo struct {
+	Nick       string
+	OccupantID string
+	RealJID    string
+	Available  bool
+}
+
 // InviteEvent is a MUC invitation.
 type InviteEvent struct {
 	Room   string
@@ -99,6 +108,7 @@ type Event struct {
 	Invite    InviteEvent
 	Blocked   []string
 	Bookmarks []BookmarkInfo
+	Occupants []OccupantInfo
 	Err       error
 }
 

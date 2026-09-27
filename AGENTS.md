@@ -5,7 +5,7 @@
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — separate repos under https://gitlab.com/nurinet
-- **Scope now:** Phase 5 (occupant IDs, last activity, attention, PEP avatars, Jingle detect, integration tests)
+- **Scope now:** Phase 6 complete (MUC roster dedupe, nick attribution, participant list)
 
 ## Conventions
 

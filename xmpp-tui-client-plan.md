@@ -247,6 +247,11 @@ nurix/                              # Repository / module root
 - [x] Jingle session-initiate detection (no A/V)
 - [x] Prosody integration smoke test harness (`make test-integration`)
 
+### Phase 6 – MUC UX fixes (backlog)
+- [x] **Duplicate room in roster** — `rosterSnapshotLocked` appends both `c.roster[room]` and every `c.rooms` entry; `JoinRoom` writes both maps. Fix: emit rooms only from `c.rooms` (or mark roster entries and skip duplicates).
+- [x] **MUC chat shows numerical ID instead of nick** — Investigate attribution: ensure groupchat lines use `From` resource (MUC nick), not occupant-id / bare JID / device id; cover live, carbons, and MAM paths; add a regression test with nick + occupant-id present.
+- [x] **No in-room participant list** — Occupants are tracked (`occupants` / `occupantIDs`) but never rendered. When active chat is a room, show a participant list (roster subsection or side pane): nick, presence, optional real JID when non-anonymous.
+
 ### Continuous
 - [x] Document every supported XEP in `docs/xeps.md`
 - [x] Keep a “Supported XEPs” section in README (Profanity style)

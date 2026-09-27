@@ -85,6 +85,7 @@ type Model struct {
 	roster       []xmppclient.RosterItem
 	rosterCursor int
 	activeJID    string
+	occupants    []xmppclient.OccupantInfo // participants for active MUC
 
 	messages  map[string][]storedMsg
 	lastOutID map[string]string
@@ -631,6 +632,7 @@ func (m *Model) selectRoster() tea.Cmd {
 	}
 	m.activeJID = m.roster[m.rosterCursor].JID
 	m.peerState = ""
+	m.refreshOccupants()
 	m.loadLocalHistory(m.activeJID)
 	m.refreshChat()
 	// Mark last inbound displayed + lazy hint for history.
@@ -649,6 +651,14 @@ func (m *Model) selectRoster() tea.Cmd {
 		_ = client.SendDisplayed(ctx, jid, lastIn)
 		return nil
 	}
+}
+
+func (m *Model) refreshOccupants() {
+	if m.activeJID == "" || !m.client.IsJoinedRoom(m.activeJID) {
+		m.occupants = nil
+		return
+	}
+	m.occupants = m.client.RoomOccupants(m.activeJID)
 }
 
 func (m *Model) loadLocalHistory(conv string) {
@@ -775,9 +785,14 @@ func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 				m.rosterCursor = 0
 				_ = m.selectRoster()
 			}
+			m.refreshOccupants()
 		}
 		if ev.Message != "" {
 			m.status = ev.Message
+		}
+	case xmppclient.EventOccupants:
+		if ev.Message == m.activeJID {
+			m.occupants = ev.Occupants
 		}
 	case xmppclient.EventBookmarks:
 		m.bookmarks = ev.Bookmarks
@@ -940,6 +955,14 @@ func (m *Model) updateMessage(chat xmppclient.ChatMessage) {
 }
 
 func displayName(item xmppclient.RosterItem) string {
+	if item.Name != "" && item.Name != item.JID {
+		return item.Name
+	}
+	if item.IsRoom {
+		if at := strings.IndexByte(item.JID, '@'); at > 0 {
+			return item.JID[:at]
+		}
+	}
 	if item.Name != "" {
 		return item.Name
 	}
@@ -1579,8 +1602,8 @@ func (m Model) viewRoster(width int) string {
 		}
 		line := fmt.Sprintf("%s%s %s", marker, avatar, name)
 		colorKey := item.JID
-		if item.Name != "" && item.IsRoom {
-			colorKey = item.Name
+		if item.IsRoom {
+			colorKey = name
 		}
 		style := lipgloss.NewStyle().Foreground(ui.NickColor(colorKey))
 		if item.Presence == "unavailable" || item.Presence == "offline" {
@@ -1591,6 +1614,38 @@ func (m Model) viewRoster(width int) string {
 		}
 		b.WriteString(style.Render(line))
 		b.WriteString("\n")
+	}
+	if m.activeJID != "" && m.client.IsJoinedRoom(m.activeJID) {
+		b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Purple).Render("Participants"))
+		b.WriteString("\n")
+		if len(m.occupants) == 0 {
+			b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Comment).Render("  (none yet)"))
+			b.WriteString("\n")
+		} else {
+			for _, o := range m.occupants {
+				nick := o.Nick
+				if len(nick) > width-4 {
+					nick = nick[:max(0, width-4)]
+				}
+				line := " · " + nick
+				if o.RealJID != "" {
+					short := o.RealJID
+					if at := strings.IndexByte(short, '@'); at > 0 {
+						short = short[:at]
+					}
+					remain := width - len(line) - 3
+					if remain > 3 {
+						if len(short) > remain {
+							short = short[:remain]
+						}
+						line += " (" + short + ")"
+					}
+				}
+				style := lipgloss.NewStyle().Foreground(ui.NickColor(o.Nick))
+				b.WriteString(style.Render(line))
+				b.WriteString("\n")
+			}
+		}
 	}
 	return b.String()
 }
@@ -1635,7 +1690,7 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 5)
+	text := `NuriX Help (Phase 6)
 
 Ctrl+P     Command Palette
 ?          Toggle help
@@ -1646,9 +1701,9 @@ e          Correct last outgoing
 r          Toggle roster
 q/Ctrl+C   Quit
 
+MUC: one room entry; Participants list when focused
 Palette: Last Activity, Send Attention, Fetch Avatar
 Crypto: OMEMO 1:1+MUC, OX OpenPGP
-Occupant IDs + Jingle call detect (status only)
 
 🔒 encrypted   🔓 plaintext   ⚠ undecryptable
 features.omemo / features.ox in config

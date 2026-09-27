@@ -297,11 +297,20 @@ func (c *Client) trackOccupant(room, nick, realBare string) {
 	if c.occupants[room] == nil {
 		c.occupants[room] = make(map[string]string)
 	}
-	if realBare == "" {
-		delete(c.occupants[room], nick)
+	if nick == "" {
 		return
 	}
+	// Empty realBare with existing key: leave (caller deletes by clearing via unavailable path).
+	// Convention: realBare "" and delete flag — use removeOccupant for leave.
 	c.occupants[room][nick] = realBare
+}
+
+func (c *Client) removeOccupant(room, nick string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.occupants != nil && c.occupants[room] != nil {
+		delete(c.occupants[room], nick)
+	}
 }
 
 func (c *Client) occupantRealJID(room, nick string) string {
@@ -351,7 +360,7 @@ func (c *Client) sendOMEMOMUC(ctx context.Context, session *xmpp.Session, roomBa
 	c.emit(Event{Type: EventMessage, Chat: ChatMessage{
 		ID: id, ConvJID: roomBare, From: session.LocalAddr().Bare().String(),
 		To: roomBare, Body: body, Out: true, IsMUC: true, Encrypted: true, Decrypted: true,
-		Nick: session.LocalAddr().Resourcepart(), IsMe: isMeCommand(body),
+		Nick: c.roomNick(roomBare), IsMe: isMeCommand(body),
 	}})
 	return nil
 }

@@ -95,9 +95,17 @@ func decodeEncryptedElement(start xml.StartElement, t xml.TokenReader) (uint32, 
 func (c *Client) deliverOMEMO(msg stanza.Message, sid uint32, keys map[string][]omemolib.RecipientKey, payload []byte, carbon bool) {
 	svc := c.omemoService()
 	sender := bareString(msg.From)
-	nick := msg.From.Resourcepart()
 	isMUC := msg.Type == stanza.GroupChatMessage
-	if isMUC && nick != "" {
+	resourceNick := msg.From.Resourcepart()
+	oid := ""
+	if isMUC && msg.ID != "" {
+		c.mu.Lock()
+		oid = c.pendingOccupant[msg.ID]
+		c.mu.Unlock()
+	}
+	nick := resourceNick
+	if isMUC {
+		nick = c.mucDisplayNick(sender, resourceNick, oid, false)
 		if real := c.occupantRealJID(sender, nick); real != "" {
 			sender = real
 		}
@@ -114,7 +122,7 @@ func (c *Client) deliverOMEMO(msg stanza.Message, sid uint32, keys map[string][]
 	}
 	cm := ChatMessage{
 		ID: msg.ID, ConvJID: conv, From: bareString(msg.From), To: bareString(msg.To),
-		Out: out, Carbon: carbon, Encrypted: true, IsMUC: isMUC, Nick: nick,
+		Out: out, Carbon: carbon, Encrypted: true, IsMUC: isMUC, Nick: nick, OccupantID: oid,
 	}
 	if svc == nil || !svc.Enabled() {
 		cm.Body = "[OMEMO encrypted — enable omemo in config]"

@@ -70,11 +70,19 @@ OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME
 
 | Spec | Status | Notes |
 |------|--------|-------|
-| [XEP-0421](https://xmpp.org/extensions/xep-0421.html) Occupant Identifiers | yes | Track nick↔id; status on nick change |
+| [XEP-0421](https://xmpp.org/extensions/xep-0421.html) Occupant Identifiers | yes | Track nick↔id; status on nick change; never show id as chat label |
 | [XEP-0012](https://xmpp.org/extensions/xep-0012.html) Last Activity | yes | Palette → Last Activity |
 | [XEP-0224](https://xmpp.org/extensions/xep-0224.html) Attention | yes | Send/receive nudge; terminal bell |
 | [XEP-0084](https://xmpp.org/extensions/xep-0084.html) User Avatar | yes | Full PEP fetch (see Phase 2 row) |
 | Jingle (detect) | partial | `session-initiate` → unsupported status; feature-not-implemented reply |
+
+## Phase 6 (MUC UX)
+
+| Area | Status | Notes |
+|------|--------|-------|
+| Roster room dedupe | yes | Joined rooms listed once from `c.rooms` |
+| MUC nick attribution | yes | Resource nick in chat; occupant-id never used as label |
+| In-room participants | yes | Display-only list under roster when room focused |
 
 Integration: `make test-integration` (build tag `integration`; needs Prosody + env — see `docker-compose.prosody.yml`).
 

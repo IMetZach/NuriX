@@ -49,6 +49,7 @@ type Client struct {
 	cancel   context.CancelFunc
 	roster   map[string]*RosterItem
 	rooms    map[string]*muc.Channel
+	roomMeta map[string]*roomInfo // subject, self nick, display name
 	blocked  map[string]bool
 	jid      jid.JID
 	password string
@@ -65,12 +66,18 @@ type Client struct {
 	omemo       *nxomemo.Service
 	oxWanted    bool
 	oxStore     *ox.Store
-	occupants   map[string]map[string]string // room bare -> nick -> real bare JID
+	occupants   map[string]map[string]string // room bare -> nick -> real bare JID ("" if anonymous)
 
 	// XEP-0421 occupant IDs
 	occupantIDs     map[string]map[string]string // room -> nick -> occupant-id
 	occupantNicks   map[string]map[string]string // room -> occupant-id -> nick
 	pendingOccupant map[string]string            // message ID -> occupant-id
+}
+
+type roomInfo struct {
+	Name    string
+	Subject string
+	Nick    string // our nick in the room
 }
 
 // New creates a client.
@@ -83,6 +90,7 @@ func New(log *slog.Logger) *Client {
 		events:      make(chan Event, 128),
 		roster:      make(map[string]*RosterItem),
 		rooms:       make(map[string]*muc.Channel),
+		roomMeta:    make(map[string]*roomInfo),
 		blocked:     make(map[string]bool),
 		pendingBody: make(map[string]string),
 	}
@@ -157,6 +165,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	c.resource = resource
 	c.roster = make(map[string]*RosterItem)
 	c.rooms = make(map[string]*muc.Channel)
+	c.roomMeta = make(map[string]*roomInfo)
 	c.blocked = make(map[string]bool)
 	c.mucClient = mucClient
 	c.histHandler = histHandler
@@ -169,7 +178,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		stanza.NSClient,
 		append([]mux.Option{
 			ping.Handle(),
-			version.Handle(version.Query{Name: "nurix", Version: "0.5.0", OS: runtime.GOOS}),
+			version.Handle(version.Query{Name: "nurix", Version: "0.6.0", OS: runtime.GOOS}),
 			xtime.Handle(xtime.Handler{}),
 			receipts.Handle(rcpts),
 			carbons.Handle(carbons.Handler{F: c.handleCarbon}),
@@ -534,7 +543,6 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 		conv = to
 	}
 	if isMUC {
-		nick = msg.From.Resourcepart()
 		conv = msg.From.Bare().String()
 		if out {
 			conv = msg.To.Bare().String()
@@ -545,7 +553,8 @@ func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) C
 			delete(c.pendingOccupant, msg.ID)
 			c.mu.Unlock()
 		}
-		if oid == "" && nick != "" {
+		nick = c.mucDisplayNick(conv, msg.From.Resourcepart(), oid, out)
+		if oid == "" && nick != "" && nick != "?" {
 			oid = c.occupantIDForNick(conv, nick)
 		}
 	}
@@ -607,18 +616,22 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 	c.mu.Lock()
 	_, isRoom := c.rooms[key]
 	c.mu.Unlock()
+
+	// Occupant presence in a joined room: track participants, do not mutate contact roster.
 	if isRoom && nick != "" {
-		if p.Type == stanza.UnavailablePresence {
-			c.trackOccupant(key, nick, "")
-			c.trackOccupantID(key, nick, "")
-		} else {
-			if realJID != "" {
-				c.trackOccupant(key, nick, realJID)
-			}
+		available := p.Type != stanza.UnavailablePresence
+		if available {
+			c.trackOccupant(key, nick, realJID)
 			if oid != "" {
 				c.trackOccupantID(key, nick, oid)
 			}
+		} else {
+			c.removeOccupant(key, nick)
+			c.trackOccupantID(key, nick, "")
 		}
+		occupants := c.RoomOccupants(key)
+		c.emit(Event{Type: EventOccupants, Message: key, Occupants: occupants})
+		return nil
 	}
 
 	c.mu.Lock()
@@ -654,18 +667,27 @@ func (c *Client) rosterSnapshotLocked() []RosterItem {
 		if c.blocked[item.JID] {
 			continue
 		}
+		// Joined rooms are listed from c.rooms only (avoid duplicates).
+		if _, joined := c.rooms[item.JID]; joined {
+			continue
+		}
+		if item.IsRoom {
+			continue
+		}
 		out = append(out, *item)
 	}
-	for roomJID, ch := range c.rooms {
+	for roomJID := range c.rooms {
 		name := roomJID
 		subj := ""
-		_ = ch
-		if ri, ok := c.roster[roomJID]; ok {
-			name = ri.Name
-			if name == "" {
-				name = roomJID
+		if meta := c.roomMeta[roomJID]; meta != nil {
+			if meta.Name != "" {
+				name = meta.Name
 			}
-			subj = ri.Subject
+			subj = meta.Subject
+		}
+		// Prefer bookmark/roster display name when present but not joined-duped.
+		if ri, ok := c.roster[roomJID]; ok && ri.Name != "" {
+			name = ri.Name
 		}
 		out = append(out, RosterItem{JID: roomJID, Name: name, IsRoom: true, Presence: "available", Subject: subj})
 	}
@@ -762,7 +784,7 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 		PlaintextHint: omemoOn && !isRoom,
 	}
 	if isRoom {
-		cm.Nick = session.LocalAddr().Resourcepart()
+		cm.Nick = c.roomNick(to.Bare().String())
 	}
 	c.emit(Event{Type: EventMessage, Chat: cm})
 	return nil
@@ -872,7 +894,11 @@ func (c *Client) JoinRoom(ctx context.Context, roomJID, nick string) error {
 	key := room.Bare().String()
 	c.mu.Lock()
 	c.rooms[key] = ch
-	c.roster[key] = &RosterItem{JID: key, Name: key, IsRoom: true, Presence: "available"}
+	if c.roomMeta == nil {
+		c.roomMeta = make(map[string]*roomInfo)
+	}
+	c.roomMeta[key] = &roomInfo{Name: key, Nick: nick}
+	// Do not insert into c.roster — rooms come from c.rooms in snapshots.
 	snap := c.rosterSnapshotLocked()
 	c.mu.Unlock()
 	c.emit(Event{Type: EventRoom, Message: "joined " + key, Roster: snap, Item: RosterItem{JID: key, IsRoom: true}})
@@ -893,11 +919,15 @@ func (c *Client) LeaveRoom(ctx context.Context, roomJID string) error {
 	}
 	c.mu.Lock()
 	delete(c.rooms, roomJID)
-	delete(c.roster, roomJID)
+	delete(c.roomMeta, roomJID)
+	delete(c.occupants, roomJID)
+	delete(c.occupantIDs, roomJID)
+	delete(c.occupantNicks, roomJID)
 	snap := c.rosterSnapshotLocked()
 	c.mu.Unlock()
 	c.emit(Event{Type: EventRoom, Message: "left " + roomJID, Roster: snap})
 	c.emit(Event{Type: EventRoster, Roster: snap})
+	c.emit(Event{Type: EventOccupants, Message: roomJID, Occupants: nil})
 	return nil
 }
 
@@ -913,10 +943,16 @@ func (c *Client) SetRoomSubject(ctx context.Context, roomJID, subject string) er
 		return err
 	}
 	c.mu.Lock()
-	if ri := c.roster[roomJID]; ri != nil {
-		ri.Subject = subject
+	if c.roomMeta == nil {
+		c.roomMeta = make(map[string]*roomInfo)
 	}
+	if c.roomMeta[roomJID] == nil {
+		c.roomMeta[roomJID] = &roomInfo{Name: roomJID}
+	}
+	c.roomMeta[roomJID].Subject = subject
+	snap := c.rosterSnapshotLocked()
 	c.mu.Unlock()
+	c.emit(Event{Type: EventRoom, Roster: snap, Item: RosterItem{JID: roomJID, IsRoom: true, Subject: subject}})
 	return nil
 }
 
@@ -1149,6 +1185,7 @@ func (c *Client) Disconnect() error {
 	c.omemo = nil
 	c.oxStore = nil
 	c.rooms = make(map[string]*muc.Channel)
+	c.roomMeta = make(map[string]*roomInfo)
 	c.occupants = make(map[string]map[string]string)
 	c.occupantIDs = make(map[string]map[string]string)
 	c.occupantNicks = make(map[string]map[string]string)
