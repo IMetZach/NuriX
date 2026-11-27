@@ -276,3 +276,46 @@ func (c *Client) sendOMEMOChat(ctx context.Context, session *xmpp.Session, toBar
 func isOMEMOFallbackBody(body string) bool {
 	return strings.Contains(body, "OMEMO encrypted message")
 }
+
+func (c *Client) sendOMEMOMUC(ctx context.Context, session *xmpp.Session, roomBare, body string) error {
+	peers := c.roomOccupantBares(roomBare)
+	if len(peers) == 0 {
+		return fmt.Errorf("OMEMO unavailable in this room (no real JIDs / anonymous)")
+	}
+	svc := c.omemoService()
+	if svc == nil || !svc.Enabled() {
+		return fmt.Errorf("omemo not enabled")
+	}
+	sid, keysByJID, payload, deviceErrs, err := svc.EncryptTo(ctx, peers, body)
+	if err != nil {
+		return err
+	}
+	for _, de := range deviceErrs {
+		c.log.Warn("omemo muc device", "device", de.Device, "err", de.Err)
+	}
+	enc, err := nxomemo.MarshalEncryptedGrouped(sid, keysByJID, payload)
+	if err != nil {
+		return err
+	}
+	to, err := jid.Parse(roomBare)
+	if err != nil {
+		return err
+	}
+	id := randomID()
+	msg := stanza.Message{ID: id, To: to.Bare(), Type: stanza.GroupChatMessage}
+	parts := []xml.TokenReader{
+		xmlstream.Wrap(xmlstream.Token(xml.CharData(nxomemo.FallbackBody)), xml.StartElement{Name: xml.Name{Local: "body"}}),
+		nxomemo.EMEElement(),
+		enc,
+		xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsChatStates, Local: "active"}}),
+	}
+	if err := session.Send(ctx, msg.Wrap(xmlstream.MultiReader(parts...))); err != nil {
+		return err
+	}
+	c.emit(Event{Type: EventMessage, Chat: ChatMessage{
+		ID: id, ConvJID: roomBare, From: session.LocalAddr().Bare().String(),
+		To: roomBare, Body: body, Out: true, IsMUC: true, Encrypted: true, Decrypted: true,
+		Nick: c.roomNick(roomBare), IsMe: isMeCommand(body),
+	}})
+	return nil
+}

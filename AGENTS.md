@@ -25,11 +25,15 @@ internal/app/       Bubble Tea models
 internal/command/   Command Registry + Palette helpers
 internal/config/    XDG + TOML loading
 internal/ui/        themes, shared widgets
-internal/xmpp/      session, handlers
-internal/storage/   cache paths (stub)
+internal/xmpp/      session client; one feature per file (see naming bible §8)
+internal/xmpp/omemo OMEMO crypto
+internal/xmpp/ox    OX crypto
+internal/storage/   cache paths
 themes/             built-in themes
 docs/xeps.md        supported XEPs
 ```
+
+Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, and the rest) are named for the capability they own. Library names are defined in the NuriNet naming bible, section 8. Do not add `phaseN` files.
 
 ## Shared libraries
 

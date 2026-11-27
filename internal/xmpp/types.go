@@ -51,11 +51,11 @@ type BookmarkInfo struct {
 
 // ChatMessage is a chat or groupchat line.
 type ChatMessage struct {
-	ID        string
-	ReplaceID string
-	ConvJID   string // conversation key (bare JID or room bare)
-	From      string
-	To        string
+	ID         string
+	ReplaceID  string
+	ConvJID    string // conversation key (bare JID or room bare)
+	From       string
+	To         string
 	Nick       string
 	OccupantID string // XEP-0421 when present
 	Body       string

@@ -1,12 +1,41 @@
 package xmppclient
 
 import (
+	"encoding/xml"
 	"testing"
 
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
 	"mellium.im/xmpp/stanza"
 )
+
+func TestParseOccupantID(t *testing.T) {
+	start := xml.StartElement{
+		Name: xml.Name{Space: nsOccupantID, Local: "occupant-id"},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: "abc123"}},
+	}
+	if got := parseOccupantID(start); got != "abc123" {
+		t.Fatalf("got %q", got)
+	}
+	if parseOccupantID(xml.StartElement{Name: xml.Name{Local: "occupant-id"}}) != "" {
+		t.Fatal("wrong ns should be empty")
+	}
+}
+
+func TestTrackOccupantIDNickChange(t *testing.T) {
+	c := New(nil)
+	c.trackOccupantID("room@muc.example", "alice", "oid-1")
+	if c.occupantIDForNick("room@muc.example", "alice") != "oid-1" {
+		t.Fatal("missing mapping")
+	}
+	c.trackOccupantID("room@muc.example", "alice2", "oid-1")
+	if c.occupantIDForNick("room@muc.example", "alice2") != "oid-1" {
+		t.Fatal("nick change not tracked")
+	}
+	if c.occupantIDForNick("room@muc.example", "alice") != "" {
+		t.Fatal("old nick should be cleared")
+	}
+}
 
 func TestRosterSnapshotNoDuplicateRooms(t *testing.T) {
 	c := New(nil)

@@ -39,7 +39,7 @@ import (
 	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
 )
 
-// Client wraps a mellium XMPP session for Phase 1.
+// Client wraps a mellium XMPP session.
 type Client struct {
 	log    *slog.Logger
 	events chan Event
@@ -73,7 +73,6 @@ type Client struct {
 	occupantNicks   map[string]map[string]string // room -> occupant-id -> nick
 	pendingOccupant map[string]string            // message ID -> occupant-id
 
-	// Phase 7: presence + MAM RSM
 	presenceShow   string // "", away, xa, dnd
 	presenceStatus string
 	mamOldest      map[string]string // conv bare -> oldest archive id (RSM first)
@@ -113,6 +112,14 @@ func (c *Client) emit(e Event) {
 	default:
 		c.log.Warn("event dropped", "type", e.Type)
 	}
+}
+
+func (c *Client) featureMuxOpts() []mux.Option {
+	opts := c.capsOpts()
+	opts = append(opts, c.attentionMuxOpts()...)
+	opts = append(opts, c.occupantMuxOpts()...)
+	opts = append(opts, c.jingleMuxOpts()...)
+	return opts
 }
 
 // Connect dials, authenticates, and starts feature handlers.
@@ -231,7 +238,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 			mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
 			mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 			roster.Handle(roster.Handler{Push: c.handleRosterPush}),
-		}, append(c.capsOpts(), c.phase5MuxOpts()...)...)...,
+		}, c.featureMuxOpts()...)...,
 	)
 
 	go func() {
@@ -963,76 +970,6 @@ func (c *Client) SetRoomSubject(ctx context.Context, roomJID, subject string) er
 	c.emit(Event{Type: EventRoom, Roster: snap, Item: RosterItem{JID: roomJID, IsRoom: true, Subject: subject}})
 	return nil
 }
-
-// FetchHistory loads the latest MAM page for a 1:1 conversation or MUC archive.
-func (c *Client) FetchHistory(ctx context.Context, withJID string) error {
-	c.mu.Lock()
-	if c.mamOldest == nil {
-		c.mamOldest = make(map[string]string)
-	}
-	if c.mamComplete == nil {
-		c.mamComplete = make(map[string]bool)
-	}
-	delete(c.mamOldest, withJID)
-	delete(c.mamComplete, withJID)
-	c.mu.Unlock()
-	return c.fetchHistoryPage(ctx, withJID, false)
-}
-
-func decodeMAMResult(r xml.TokenReader) (stanza.Message, parsedPayload, error) {
-	d := xml.NewTokenDecoder(r)
-	tok, err := d.Token()
-	if err != nil {
-		return stanza.Message{}, parsedPayload{}, err
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok || start.Name.Local != "message" {
-		return stanza.Message{}, parsedPayload{}, io.EOF
-	}
-	// Walk for result/forwarded/message
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			return stanza.Message{}, parsedPayload{}, err
-		}
-		el, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if el.Name.Local == "result" || (el.Name.Space == history.NS && el.Name.Local == "result") {
-			inner := xmlstream.Inner(d)
-			return decodeInnerMessage(xmlstream.MultiReader(
-				mustFindForwarded(inner),
-			))
-		}
-		if el.Name.Local == "forwarded" {
-			return decodeInnerMessage(xmlstream.MultiReader(xmlstream.Token(el), xmlstream.InnerElement(d)))
-		}
-		_ = d.Skip()
-	}
-}
-
-func mustFindForwarded(r xml.TokenReader) xml.TokenReader {
-	d := xml.NewTokenDecoder(r)
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			return eofReader{}
-		}
-		el, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if el.Name.Local == "forwarded" {
-			return xmlstream.MultiReader(xmlstream.Token(el), xmlstream.InnerElement(d))
-		}
-		_ = d.Skip()
-	}
-}
-
-type eofReader struct{}
-
-func (eofReader) Token() (xml.Token, error) { return nil, io.EOF }
 
 // UploadFile uploads a file via HTTP Upload and sends the URL.
 func (c *Client) UploadFile(ctx context.Context, convJID, path string) error {

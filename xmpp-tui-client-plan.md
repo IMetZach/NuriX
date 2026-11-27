@@ -174,12 +174,14 @@ nurix/                              # Repository / module root
 │   ├── command/                    # Command Registry + Palette
 │   ├── config/                     # Config loading (designed for reuse across NuriNet)
 │   ├── ui/                         # Themes, common widgets, status bar
-│   ├── xmpp/                       # Session, handlers, feature modules
-│   │   ├── muc/
-│   │   ├── mam/
-│   │   ├── carbons/
-│   │   ├── encryption/
-│   │   └── ...
+│   ├── xmpp/                       # Session client; one feature per file
+│   │   ├── client.go               # connection, roster, carbons, chat, upload, block
+│   │   ├── omemo/                  # OMEMO crypto (own types)
+│   │   ├── ox/                     # OX crypto (own types)
+│   │   ├── omemo_wire.go           # OMEMO client wiring, including MUC
+│   │   ├── ox_wire.go              # OX client wiring
+│   │   ├── muc.go mam.go caps.go   # and the other feature files
+│   │   └── ...                     # see naming-bible.md §8
 │   └── storage/                    # Local cache, bookmarks, etc.
 ├── pkg/                            # Reusable public packages later (optional)
 ├── themes/                         # Built-in themes (monokai-neon, etc.)
@@ -193,6 +195,8 @@ nurix/                              # Repository / module root
 ├── BUILD.md
 └── AGENTS.md                       # Or reference the suite-wide one
 ```
+
+Library names live in `naming-bible.md` section 8. The phases in section 6 are a delivery checklist. They are not directories or file names.
 
 ---
 
