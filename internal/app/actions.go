@@ -140,8 +140,12 @@ func (m Model) markRead() (Model, tea.Cmd) {
 // typingTimeout drops a typing notice when the person sends nothing newer.
 const typingTimeout = 30 * time.Second
 
+// pausedAfter is how long the composer may sit still before NuriX sends
+// paused. XEP-0085 asks not to repeat composing, so it is sent once.
+const pausedAfter = 5 * time.Second
+
 func (m Model) armTyping() tea.Cmd {
-	return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return typingPulse{} })
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return typingPulse{} })
 }
 
 // chatStateCmd sends an XEP-0085 chat state when typing notices are on.
@@ -159,6 +163,9 @@ func (m Model) chatStateCmd(conv, state string) tea.Cmd {
 func (m Model) syncTyping(cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	want := m.activeID != "" && strings.TrimSpace(m.input.Value()) != ""
 	if want == m.typingOn {
+		return m, cmd
+	}
+	if !want && !m.typingOn {
 		return m, cmd
 	}
 	m.typingOn = want

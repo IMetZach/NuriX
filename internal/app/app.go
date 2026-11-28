@@ -92,6 +92,7 @@ type Model struct {
 	replyTo   string
 	editOf    string
 	typingOn  bool
+	lastKey   time.Time
 	action    string
 	pending   string
 
@@ -266,10 +267,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case typingExpired:
 		return m, nil
 	case typingPulse:
-		if !m.typingOn || m.focus != focusInput || m.activeID == "" {
+		if !m.typingOn || m.activeID == "" {
 			return m, nil
 		}
-		return m, tea.Batch(m.chatStateCmd(m.activeID, "composing"), m.armTyping())
+		if time.Since(m.lastKey) < pausedAfter {
+			return m, m.armTyping()
+		}
+		m.typingOn = false
+		return m, m.chatStateCmd(m.activeID, "paused")
 	case connectResult:
 		return m.onConnect(msg)
 	case askPassword:
@@ -302,6 +307,7 @@ func (m Model) onConnect(msg connectResult) (tea.Model, tea.Cmd) {
 	}
 	m.status = msg.err.Error()
 	if m.reconnectAttempt > 0 && !m.manualDisconnect {
+		m.reconnectAttempt++
 		return m, m.scheduleReconnect()
 	}
 	return m, nil
@@ -494,6 +500,7 @@ func (m Model) composerKey(name string, key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(key)
+	m.lastKey = time.Now()
 	return m.syncTyping(cmd)
 }
 

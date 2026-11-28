@@ -138,3 +138,22 @@ func TestRoomOnlyCommandsHiddenInDirectChat(t *testing.T) {
 		}
 	}
 }
+
+func TestComposingSentOnceThenPaused(t *testing.T) {
+	m, _ := modelWithChat(t, []storage.Message{{Conv: "bob@example.com", ID: "1", Sender: "bob@example.com", Body: "a", Timestamp: 1}})
+	m.cfg.Features.Typing = true
+	m.input.SetValue("h")
+	next, cmd := m.syncTyping(nil)
+	m = next.(Model)
+	if !m.typingOn || cmd == nil {
+		t.Fatal("composing not started")
+	}
+	if _, again := m.syncTyping(nil); again != nil {
+		t.Fatal("composing sent twice")
+	}
+	m.lastKey = m.lastKey.Add(-pausedAfter)
+	next, cmd = m.Update(typingPulse{})
+	if m = next.(Model); m.typingOn || cmd == nil {
+		t.Fatal("paused not sent after the composer sat still")
+	}
+}
