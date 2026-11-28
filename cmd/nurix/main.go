@@ -15,13 +15,13 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"gitlab.com/nurinet/nurix/internal/app"
-	"gitlab.com/nurinet/nurix/internal/command"
-	"gitlab.com/nurinet/nurix/internal/config"
-	"gitlab.com/nurinet/nurix/internal/mcp"
-	"gitlab.com/nurinet/nurix/internal/storage"
-	"gitlab.com/nurinet/nurix/internal/ui"
-	"gitlab.com/nurinet/nurix/internal/xmpp"
+	"github.com/IMetZach/NuriX/internal/app"
+	"github.com/IMetZach/NuriX/internal/command"
+	"github.com/IMetZach/NuriX/internal/config"
+	"github.com/IMetZach/NuriX/internal/mcp"
+	"github.com/IMetZach/NuriX/internal/storage"
+	"github.com/IMetZach/NuriX/internal/ui"
+	xmppclient "github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 func main() {
@@ -76,7 +76,7 @@ func run(args []string) error {
 		defer logFile.Close()
 	}
 
-	theme, err := ui.LoadTheme(cfg.UI.Theme, cfg.ThemeSearchPaths(app.BuiltinThemesDir()))
+	theme, err := ui.LoadTheme(cfg.UI.Theme, cfg.ThemeSearchPaths())
 	if err != nil && logger != nil {
 		logger.Warn("theme", "err", err)
 	}
@@ -88,6 +88,7 @@ func run(args []string) error {
 	defer db.Close()
 
 	client := xmppclient.New(logger)
+	client.SetVersion(app.Version())
 	client.UseDB(db)
 	client.SetOMEMOEnabled(cfg.Features.OMEMO)
 	client.SetOXEnabled(cfg.Features.OX)

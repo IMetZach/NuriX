@@ -1,11 +1,13 @@
 APP := nurix
 MODULE := gitlab.com/nurinet/nurix
+VERSION := $(shell cat VERSION)
+LDFLAGS := -X $(MODULE)/internal/app.version=$(VERSION)
 CMD := ./cmd/nurix
 
 .PHONY: build run test test-integration lint tidy clean
 
 build:
-	go build -o bin/$(APP) $(CMD)
+	go build -ldflags "$(LDFLAGS)" -o bin/$(APP) $(CMD)
 	cp VERSION bin/VERSION
 
 run: build
