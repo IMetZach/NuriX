@@ -15,7 +15,7 @@
 - XMPP: mellium.im/xmpp
 - Config: koanf + TOML, XDG paths (`~/.config/nurix/`)
 - Logging: `log/slog` under XDG state
-- Command Palette: `Ctrl+P` — every action registers in `internal/command`
+- Command Palette: `Ctrl+P` — the registry is `github.com/IMetZach/LibNuri/command`. This app registers its own commands.
 - Default theme: `monokai-neon`
 
 ## Layout
@@ -23,7 +23,7 @@
 ```
 cmd/nurix/          entrypoint
 internal/app/       Bubble Tea models
-internal/command/   Command Registry + Palette helpers
+internal/command/   aliases the LibNuri palette registry; this app registers commands
 internal/config/    XDG + TOML loading
 internal/ui/        themes, shared widgets
 internal/xmpp/      session client; one feature per file (see naming bible §8)
