@@ -18,4 +18,8 @@
 - The typing line works in rooms too.
 - The palette has NuriMat's room and people commands: Forget room, Kick, Ban, Create room, New direct message, Download file, Favourite, Low priority, Clear tag, Mutual rooms, and Report message. Kick and Ban appear only when your room role allows them.
 - Uploading a file works. The upload was refused before because it had no length.
+- Save message writes the selected message to `<message id>.txt` in the URL grabber directory, or in `[paths] messages`.
+- The URL grabber keeps the file name a chat first used. A name another chat owns gets the JID added.
+- `[paths] state` and `[paths] cache` move the database, the log, the OMEMO store, the OX keys, avatars, and downloads. OMEMO and OX keys now live in the state directory; an existing store in the cache is moved there once.
+- A second NuriX on the same state directory exits and names the directory.
 - Room members' roles and JIDs are read correctly, so encryption in rooms and moderation see them. A contact's away status is no longer reset to available.

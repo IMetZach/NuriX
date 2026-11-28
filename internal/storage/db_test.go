@@ -144,3 +144,31 @@ func TestLockIsExclusive(t *testing.T) {
 	}
 	again()
 }
+
+func TestCryptoPathMovesLegacyStore(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	state := filepath.Join(root, "state")
+	UseDirs(state, "")
+	t.Cleanup(func() { UseDirs("", "") })
+	legacy := filepath.Join(root, "cache", "nurix", "omemo.db")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := CryptoPath("omemo.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(state, "omemo.db") {
+		t.Fatalf("path = %q", path)
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != "keys" {
+		t.Fatal("store not moved")
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("legacy store left behind")
+	}
+}

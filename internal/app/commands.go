@@ -44,6 +44,7 @@ func registerCommands(r *command.Registry) {
 		{ID: "status-text", Title: "Status text", Description: "Set the presence status line", Category: "Presence"},
 		{ID: "upload", Title: "Upload file", Description: "Send a local file (XEP-0363)", Category: "Messages"},
 		{ID: "download", Title: "Download file", Description: "Save the selected file into the cache", Category: "Messages"},
+		{ID: "save-message", Title: "Save message", Description: "Write the selected message to a text file", Category: "Messages"},
 		{ID: "verify", Title: "Verify user", Description: "Trust the OMEMO identity of the open contact", Category: "Encryption"},
 		{ID: "distrust", Title: "Distrust user", Description: "Distrust the OMEMO identity of the open contact", Category: "Encryption"},
 		{ID: "fingerprints", Title: "Fingerprints", Description: "Your OMEMO fingerprint and the open contact's", Category: "Encryption"},
@@ -122,6 +123,9 @@ func (m Model) allow(id string) bool {
 		return connected && ok && !msg.Out
 	case "history", "search":
 		return connected && open
+	case "save-message":
+		msg, ok := m.selectedMessage()
+		return ok && !msg.Retracted
 	case "reply", "react":
 		msg, ok := m.selectedMessage()
 		return connected && ok && !msg.Retracted
@@ -216,6 +220,19 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		return m.chooseFind("mutual", conv)
 	case "report":
 		return m.ask("report", "Reason")
+	case "save-message":
+		msg, ok := m.selectedMessage()
+		m, cmd := m.closeOverlay()
+		if !ok {
+			m.status = "no message selected"
+			return m, cmd
+		}
+		if path, err := client.SaveMessage(msg); err != nil {
+			m.status = err.Error()
+		} else {
+			m.status = "saved " + path
+		}
+		return m, cmd
 	case "reply":
 		return m.startReply()
 	case "edit":

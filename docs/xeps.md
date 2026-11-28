@@ -56,7 +56,7 @@ Local SQLite message store + search in `$XDG_STATE_HOME/nurix/nurix.db`. Auto-re
 | [XEP-0374](https://xmpp.org/extensions/xep-0374.html) OX Instant Messaging | yes | 1:1 signcrypt; secondary to OMEMO |
 | [XEP-0027](https://xmpp.org/extensions/xep-0027.html) Current Jabber OpenPGP Usage | later | Legacy |
 
-OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME/nurix/ox/`. Enable with `[features] omemo = true` / `ox = true`.
+OMEMO private state: `$XDG_STATE_HOME/nurix/omemo.db`. OX keys: `$XDG_STATE_HOME/nurix/ox/`. Both follow `[paths] state`, and a store an older build left in the cache is moved there once. Enable with `[features] omemo = true` / `ox = true`.
 
 ## Phase 4 (Compliance polish)
 

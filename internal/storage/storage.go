@@ -81,6 +81,30 @@ func Lock(dir string) (func(), error) {
 	}, nil
 }
 
+// CryptoPath is a crypto store in the state directory. A store that an older
+// build kept in the XDG cache is moved here once, so a cache cleaner cannot
+// delete identity keys.
+func CryptoPath(name string) (string, error) {
+	path := filepath.Join(StateDir(), name)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	legacy := filepath.Join(config.AppCacheDir(), name)
+	if legacy == path {
+		return path, nil
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		return path, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Rename(legacy, path); err != nil {
+		return "", fmt.Errorf("move %s to %s: %w", legacy, path, err)
+	}
+	return path, nil
+}
+
 // AvatarPath returns the cache path for a bare JID avatar file.
 func AvatarPath(bare string) string {
 	safe := filepath.Base(bare)
