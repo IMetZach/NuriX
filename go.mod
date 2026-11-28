@@ -1,6 +1,6 @@
 module gitlab.com/nurinet/nurix
 
-go 1.26.8
+go 1.27.4
 
 require (
 	github.com/IMetZach/LibNuri v0.0.0-20261128060134-9685b70bde5d
