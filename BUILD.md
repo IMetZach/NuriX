@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go 1.26+ (the `go` line in `go.mod`; `GOTOOLCHAIN=auto` fetches it)
+- Go at the version in the `go` line of `go.mod`. `GOTOOLCHAIN=auto` fetches it. That line matches every NuriNet module; see [conventions.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/conventions.md#go-version)
 - A terminal that supports ANSI colors
 
 ## Build
@@ -23,7 +23,7 @@ go build -o bin/nurix ./cmd/nurix
 
 ## Packaging (later)
 
-RPM, .deb, and Homebrew packages will be published via GitLab CI under the [nurinet](https://gitlab.com/nurinet) group (macOS Brew + Omarchy Linux). Not part of Phase 0.
+Homebrew, Omarchy, Fedora, and Ubuntu packages will be published by a GitHub Actions workflow in this repository. See [packaging.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/packaging.md). Not part of Phase 0.
 
 ## Development
 
