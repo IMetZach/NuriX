@@ -1,3 +1,6 @@
+// Copyright (C) 2026 NuriNet contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package ui
 
 import (
@@ -90,7 +93,6 @@ func MonokaiNeon() Theme {
 // LoadTheme searches dirs for name.toml, falling back to MonokaiNeon.
 func LoadTheme(name string, searchDirs []string) (Theme, error) {
 	if name == "" || name == "monokai-neon" {
-		// Prefer file if present, else built-in.
 		if t, err := loadThemeFile(name, searchDirs); err == nil {
 			return t, nil
 		}
@@ -104,6 +106,9 @@ func LoadTheme(name string, searchDirs []string) (Theme, error) {
 }
 
 func loadThemeFile(name string, searchDirs []string) (Theme, error) {
+	if name == "" {
+		name = "monokai-neon"
+	}
 	filename := name + ".toml"
 	var lastErr error
 	for _, dir := range searchDirs {

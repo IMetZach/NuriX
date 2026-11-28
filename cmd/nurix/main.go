@@ -10,10 +10,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"gitlab.com/nurinet/nurix/internal/app"
+	"gitlab.com/nurinet/nurix/internal/command"
 	"gitlab.com/nurinet/nurix/internal/config"
 	"gitlab.com/nurinet/nurix/internal/storage"
 	"gitlab.com/nurinet/nurix/internal/ui"
@@ -38,14 +40,30 @@ func run(args []string) error {
 	if headless {
 		return errors.New("MCP is not in this build, so --headless cannot start")
 	}
-
 	cfg, err := config.LoadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	cfg.UseCommandIDs(command.IDs)
+
+	stateDir, err := cfg.StateDir()
+	if err != nil {
+		return fmt.Errorf("state path: %w", err)
+	}
+	cacheDir, err := cfg.CacheDir()
+	if err != nil {
+		return fmt.Errorf("cache path: %w", err)
+	}
+	storage.UseDirs(stateDir, cacheDir)
 	if err := storage.EnsureDirs(); err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
+	unlock, err := storage.Lock(stateDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	logFile, logger, err := setupLogger()
 	if err != nil {
 		return err
@@ -59,7 +77,31 @@ func run(args []string) error {
 		logger.Warn("theme", "err", err)
 	}
 
+	db, err := storage.Open(storage.DBPath())
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer db.Close()
+
 	client := xmppclient.New(logger)
+	client.UseDB(db)
+	client.SetOMEMOEnabled(cfg.Features.OMEMO)
+	client.SetOXEnabled(cfg.Features.OX)
+	client.UseURLGrabber(cfg.Features.URLGrabber)
+	grabDir, err := xmppclient.ResolveDir(cfg.Paths.URLGrabber)
+	if err != nil {
+		return fmt.Errorf("url grabber path: %w", err)
+	}
+	messageDir := grabDir
+	if strings.TrimSpace(cfg.Paths.Messages) != "" {
+		messageDir, err = xmppclient.ResolveDir(cfg.Paths.Messages)
+		if err != nil {
+			return fmt.Errorf("message path: %w", err)
+		}
+	}
+	client.UseSaveDirs(grabDir, messageDir)
+	defer client.Disconnect()
+
 	p := tea.NewProgram(app.New(cfg, theme, client, logger), tea.WithAltScreen())
 	_, err = p.Run()
 	return err
@@ -92,5 +134,6 @@ func setupLogger() (*os.File, *slog.Logger, error) {
 		return nil, nil, err
 	}
 	logger := slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	slog.SetDefault(logger)
 	return f, logger, nil
 }

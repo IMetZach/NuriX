@@ -1,0 +1,15 @@
+# Changelog
+
+## 26.11 — 2026-11-28
+
+- NuriX looks like NuriMat: square cyan panes on the monokai-neon background, `Direct messages` and `Group Chats` on the left, members on the right, and one status row at the bottom. The top border no longer falls off the screen.
+- The palette, quick switcher, prompts, help, and pick lists use NuriMat's overlays. The palette lists only what can run now.
+- The keys are NuriMat's: `Ctrl+[` and `Ctrl+]` select a message, `Ctrl+N` opens the next chat, `q` quits from the chat list, and any palette command can be bound under `[keybindings.commands]`.
+- NuriX asks for the password at launch when an account is configured, and for the JID first when none is.
+- Hiding a sidebar is saved to `config.toml`. The password is never written there.
+- About in the palette shows the name, version, source, and license.
+- Messages are kept in `~/.local/state/nurix/nurix.db`. Your own message in a room shows once, not twice. Your own JID is no longer listed as a direct message.
+- An XEP-0393 preformatted block is drawn as a frame. XMPP has no Markdown, so NuriX does not parse it.
+- Older messages load from the server archive when a chat with nothing stored is opened. The archive was read before, but the results were dropped.
+- Saving a bookmark keeps your other bookmarks.
+- Joining bookmarked rooms and the first requests after login no longer wait eight seconds.

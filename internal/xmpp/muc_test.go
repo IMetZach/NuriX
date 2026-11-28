@@ -4,9 +4,7 @@ import (
 	"encoding/xml"
 	"testing"
 
-	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
-	"mellium.im/xmpp/stanza"
 )
 
 func TestParseOccupantID(t *testing.T) {
@@ -102,22 +100,11 @@ func TestMucDisplayNickOutboundUsesRoomNick(t *testing.T) {
 	}
 }
 
-func TestChatFromMUCUsesResourceNick(t *testing.T) {
+func TestGroupchatUsesResourceNick(t *testing.T) {
 	c := New(nil)
-	from, err := jid.Parse("chat@conference.example/alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg := stanza.Message{ID: "1", From: from, Type: stanza.GroupChatMessage}
-	cm := c.chatFrom(msg, parsedPayload{Body: "hi"}, false)
-	if cm.Nick != "alice" {
-		t.Fatalf("nick=%q", cm.Nick)
-	}
-	if cm.OccupantID != "" {
-		// no oid tracked
-	}
-	if !cm.IsMUC {
-		t.Fatal("expected muc")
+	ev := feed(t, c, `<message xmlns="jabber:client" id="1" from="chat@conference.example/alice" type="groupchat"><body>hi</body></message>`)
+	if ev.Type != EventMessage || ev.Chat.Nick != "alice" || !ev.Chat.IsMUC || ev.Chat.ConvJID != "chat@conference.example" {
+		t.Fatalf("event = %+v", ev)
 	}
 }
 

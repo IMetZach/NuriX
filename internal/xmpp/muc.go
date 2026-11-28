@@ -9,21 +9,12 @@ import (
 	"time"
 	"unicode"
 
-	"mellium.im/xmlstream"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
-	"mellium.im/xmpp/mux"
 	"mellium.im/xmpp/ping"
-	"mellium.im/xmpp/stanza"
 )
 
 const nsOccupantID = "urn:xmpp:occupant-id:0"
-
-func (c *Client) occupantMuxOpts() []mux.Option {
-	return []mux.Option{
-		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsOccupantID, Local: "occupant-id"}, c.handleOccupantIDMessage),
-	}
-}
 
 func parseOccupantID(start xml.StartElement) string {
 	if start.Name.Space != nsOccupantID || start.Name.Local != "occupant-id" {
@@ -79,36 +70,6 @@ func (c *Client) occupantIDForNick(room, nick string) string {
 		return ""
 	}
 	return c.occupantIDs[room][nick]
-}
-
-func (c *Client) handleOccupantIDMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	oid := parseOccupantID(start)
-	_ = xml.NewTokenDecoder(t).Skip()
-	if oid == "" || msg.Type != stanza.GroupChatMessage {
-		return nil
-	}
-	room := msg.From.Bare().String()
-	nick := msg.From.Resourcepart()
-	if nick != "" {
-		c.trackOccupantID(room, nick, oid)
-	}
-	if msg.ID != "" {
-		c.mu.Lock()
-		if c.pendingOccupant == nil {
-			c.pendingOccupant = make(map[string]string)
-		}
-		c.pendingOccupant[msg.ID] = oid
-		c.mu.Unlock()
-	}
-	return nil
 }
 
 func (c *Client) roomOccupantBares(room string) []string {

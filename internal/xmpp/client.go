@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mellium.im/sasl"
@@ -22,12 +23,10 @@ import (
 	"mellium.im/xmpp/carbons"
 	"mellium.im/xmpp/disco"
 	"mellium.im/xmpp/disco/items"
-	"mellium.im/xmpp/history"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
 	"mellium.im/xmpp/mux"
 	"mellium.im/xmpp/ping"
-	"mellium.im/xmpp/receipts"
 	"mellium.im/xmpp/roster"
 	"mellium.im/xmpp/stanza"
 	"mellium.im/xmpp/upload"
@@ -43,6 +42,16 @@ import (
 type Client struct {
 	log    *slog.Logger
 	events chan Event
+	db     atomic.Pointer[storage.DB]
+	self   atomic.Value // bare JID string
+
+	mamMu      sync.Mutex
+	mamPending map[string]*mamQuery
+
+	grabMu         sync.Mutex
+	urlGrabDefault bool
+	grabDir        string
+	messageDir     string
 
 	mu       sync.Mutex
 	session  *xmpp.Session
@@ -57,7 +66,6 @@ type Client struct {
 	resource string
 
 	mucClient   *muc.Client
-	histHandler *history.Handler
 	uploadJID   jid.JID
 	keepalive   *time.Ticker
 	pendingBody map[string]string // msg ID -> body (for corrections)
@@ -107,6 +115,7 @@ func New(log *slog.Logger) *Client {
 func (c *Client) Events() <-chan Event { return c.events }
 
 func (c *Client) emit(e Event) {
+	c.record(e)
 	select {
 	case c.events <- e:
 	default:
@@ -117,7 +126,6 @@ func (c *Client) emit(e Event) {
 func (c *Client) featureMuxOpts() []mux.Option {
 	opts := c.capsOpts()
 	opts = append(opts, c.attentionMuxOpts()...)
-	opts = append(opts, c.occupantMuxOpts()...)
 	opts = append(opts, c.jingleMuxOpts()...)
 	return opts
 }
@@ -142,6 +150,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	if err != nil {
 		return fmt.Errorf("resource: %w", err)
 	}
+	c.self.Store(addr.Bare().String())
 
 	ctx, cancel := context.WithCancel(parent)
 	c.emit(Event{Type: EventStatus, Message: "connecting…"})
@@ -161,15 +170,6 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	}
 
 	mucClient := &muc.Client{}
-	histHandler := history.NewHandler(nil)
-	rcpts := &receipts.Handler{
-		Unhandled: func(id string) {
-			c.emit(Event{
-				Type: EventMessageUpdate,
-				Chat: ChatMessage{ID: id, Receipt: "received"},
-			})
-		},
-	}
 
 	c.mu.Lock()
 	c.session = session
@@ -183,7 +183,6 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	c.roomMeta = make(map[string]*roomInfo)
 	c.blocked = make(map[string]bool)
 	c.mucClient = mucClient
-	c.histHandler = histHandler
 	if c.pendingBody == nil {
 		c.pendingBody = make(map[string]string)
 	}
@@ -195,9 +194,6 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 			ping.Handle(),
 			version.Handle(version.Query{Name: "nurix", Version: "0.7.0", OS: runtime.GOOS}),
 			xtime.Handle(xtime.Handler{}),
-			receipts.Handle(rcpts),
-			carbons.Handle(carbons.Handler{F: c.handleCarbon}),
-			history.Handle(histHandler),
 			muc.HandleClient(mucClient),
 			muc.HandleInvite(c.handleInvite),
 			blocklist.Handle(blocklist.Handler{
@@ -223,18 +219,6 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 					c.emit(Event{Type: EventBlocklist, Blocked: nil})
 				},
 			}),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-			mux.MessageFunc(stanza.NormalMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Local: "body"}, c.handleBodyMessage),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
-			mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
-			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nxomemo.NS, Local: "encrypted"}, c.handleOMEMOMessage),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: ox.NS, Local: "openpgp"}, c.handleOXMessage),
-			mux.MessageFunc(stanza.NormalMessage, xml.Name{Space: ox.NS, Local: "openpgp"}, c.handleOXMessage),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
-			mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsReplace, Local: "replace"}, c.handleReplaceMessage),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsChatStates}, c.handleChatStateOnly),
-			mux.MessageFunc(stanza.ChatMessage, xml.Name{Space: nsMarkers, Local: "displayed"}, c.handleMarkerOnly),
 			mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
 			mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 			roster.Handle(roster.Handler{Push: c.handleRosterPush}),
@@ -242,7 +226,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 	)
 
 	go func() {
-		err := session.Serve(m)
+		err := session.Serve(stanzaTap{c: c, next: m})
 		c.stopKeepalive()
 		c.mu.Lock()
 		c.session = nil
@@ -335,20 +319,25 @@ func (c *Client) discoverUpload(ctx context.Context) {
 	}
 	discoCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	// The items reply holds the stream until it is closed, so collect the
+	// items before asking each one for its features.
 	iter := disco.FetchItems(discoCtx, items.Item{JID: domain}, session)
-	defer iter.Close()
+	var found []jid.JID
 	for iter.Next() {
-		item := iter.Item()
-		info, err := disco.GetInfo(discoCtx, "", item.JID, session)
+		found = append(found, iter.Item().JID)
+	}
+	_ = iter.Close()
+	for _, item := range found {
+		info, err := disco.GetInfo(discoCtx, "", item, session)
 		if err != nil {
 			continue
 		}
 		for _, f := range info.Features {
 			if f.Var == upload.NS {
 				c.mu.Lock()
-				c.uploadJID = item.JID
+				c.uploadJID = item
 				c.mu.Unlock()
-				c.emit(Event{Type: EventStatus, Message: "upload service: " + item.JID.String()})
+				c.emit(Event{Type: EventStatus, Message: "upload service: " + item.String()})
 				return
 			}
 		}
@@ -429,170 +418,9 @@ func (c *Client) handleInvite(inv muc.Invitation) {
 	})
 }
 
-func (c *Client) handleCarbon(msg stanza.Message, sent bool, inner xml.TokenReader) error {
-	innerMsg, payload, err := decodeInnerMessage(inner)
-	if err != nil {
-		return nil
-	}
-	if payload.OMEMOEncrypted != nil {
-		c.deliverOMEMO(innerMsg, payload.OMEMOEncrypted.SID, payload.OMEMOEncrypted.Keys, payload.OMEMOEncrypted.Payload, true)
-		return nil
-	}
-	if payload.Body == "" || isOMEMOFallbackBody(payload.Body) {
-		return nil
-	}
-	cm := c.chatFrom(innerMsg, payload, sent)
-	cm.Carbon = true
-	c.emit(Event{Type: EventMessage, Chat: cm})
-	return nil
-}
-
-func (c *Client) handleBodyMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok || start.Name.Local != "body" {
-		return nil
-	}
-	var b struct {
-		Data string `xml:",chardata"`
-	}
-	_ = xml.NewTokenDecoder(t).DecodeElement(&b, &start)
-	body := strings.TrimSpace(b.Data)
-	if body == "" {
-		return nil
-	}
-	if isOMEMOFallbackBody(body) || body == "This message is encrypted using OpenPGP." {
-		// Real content arrives via encrypted/openpgp handler; skip plaintext hint.
-		return nil
-	}
-	if msg.ID != "" {
-		c.mu.Lock()
-		c.pendingBody[msg.ID] = body
-		c.mu.Unlock()
-	}
-	payload := parsedPayload{Body: body}
-	cm := c.chatFrom(msg, payload, false)
-	c.emit(Event{Type: EventMessage, Chat: cm})
-	return nil
-}
-
-func (c *Client) handleReplaceMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	var replaceID string
-	for _, a := range start.Attr {
-		if a.Name.Local == "id" {
-			replaceID = a.Value
-		}
-	}
-	_ = xml.NewTokenDecoder(t).Skip()
-	if replaceID == "" {
-		return nil
-	}
-	c.mu.Lock()
-	body := c.pendingBody[msg.ID]
-	delete(c.pendingBody, msg.ID)
-	c.mu.Unlock()
-	if body == "" {
-		return nil
-	}
-	cm := c.chatFrom(msg, parsedPayload{Body: body, ReplaceID: replaceID}, false)
-	c.emit(Event{Type: EventMessageUpdate, Chat: cm})
-	return nil
-}
-
-func (c *Client) handleChatStateOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	state := start.Name.Local
-	_ = xml.NewTokenDecoder(t).Skip()
-	c.emit(Event{Type: EventChatState, ChatState: ChatStateEvent{From: bareString(msg.From), State: state}})
-	return nil
-}
-
-func (c *Client) handleMarkerOnly(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	var id string
-	for _, a := range start.Attr {
-		if a.Name.Local == "id" {
-			id = a.Value
-		}
-	}
-	_ = xml.NewTokenDecoder(t).Skip()
-	if id != "" {
-		c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{ID: id, Displayed: true, ConvJID: bareString(msg.From)}})
-	}
-	return nil
-}
-
-func (c *Client) chatFrom(msg stanza.Message, payload parsedPayload, out bool) ChatMessage {
-	isMUC := msg.Type == stanza.GroupChatMessage
-	from := bareString(msg.From)
-	to := bareString(msg.To)
-	nick := ""
-	oid := ""
-	conv := from
-	if out {
-		conv = to
-	}
-	if isMUC {
-		conv = msg.From.Bare().String()
-		if out {
-			conv = msg.To.Bare().String()
-		}
-		if msg.ID != "" {
-			c.mu.Lock()
-			oid = c.pendingOccupant[msg.ID]
-			delete(c.pendingOccupant, msg.ID)
-			c.mu.Unlock()
-		}
-		nick = c.mucDisplayNick(conv, msg.From.Resourcepart(), oid, out)
-		if oid == "" && nick != "" && nick != "?" {
-			oid = c.occupantIDForNick(conv, nick)
-		}
-	}
-	ts := time.Now()
-	if !payload.Delay.IsZero() {
-		ts = payload.Delay
-	}
-	body := payload.Body
-	receipt := ""
-	if out && payload.HasRequestReceipt {
-		receipt = "requested"
-	}
-	return ChatMessage{
-		ID: msg.ID, ReplaceID: payload.ReplaceID, ConvJID: conv,
-		From: from, To: to, Nick: nick, OccupantID: oid, Body: body, Out: out,
-		IsMUC: isMUC, IsMe: isMeCommand(body), IsURL: isHTTPURL(body),
-		Time: ts, Receipt: receipt,
-	}
-}
-
 func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder) error {
 	key := bareString(p.From)
-	if key == "" {
+	if key == "" || key == c.selfBare() {
 		return nil
 	}
 	nick := p.From.Resourcepart()
@@ -678,8 +506,9 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 
 func (c *Client) rosterSnapshotLocked() []RosterItem {
 	out := make([]RosterItem, 0, len(c.roster)+len(c.rooms))
+	self, _ := c.self.Load().(string)
 	for _, item := range c.roster {
-		if c.blocked[item.JID] {
+		if c.blocked[item.JID] || item.JID == self {
 			continue
 		}
 		// Joined rooms are listed from c.rooms only (avoid duplicates).
@@ -1140,3 +969,37 @@ func (c *Client) UploadAvailable() bool {
 	defer c.mu.Unlock()
 	return !c.uploadJID.Equal(jid.JID{})
 }
+
+// Roster returns the contacts and joined rooms the sidebar lists.
+func (c *Client) Roster() []RosterItem {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rosterSnapshotLocked()
+}
+
+// Self returns this account's bare JID, or "" before the first connect.
+func (c *Client) Self() string { return c.selfBare() }
+
+// StatusLine is the status bar text: the account and the bound resource, plus
+// the presence when it is not plain available.
+func (c *Client) StatusLine() string {
+	c.mu.Lock()
+	session := c.session
+	show := c.presenceShow
+	c.mu.Unlock()
+	if session == nil {
+		return "not connected"
+	}
+	addr := session.LocalAddr()
+	line := addr.Bare().String()
+	if res := addr.Resourcepart(); res != "" {
+		line += " · " + res
+	}
+	if show != "" {
+		line += " · " + PresenceLabel(show)
+	}
+	return line
+}
+
+// RoomNick returns our nick in a joined room.
+func (c *Client) RoomNick(room string) string { return c.roomNick(room) }

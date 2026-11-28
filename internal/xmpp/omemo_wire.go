@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	omemolib "github.com/jim-ww/omemo-go"
+
 	"mellium.im/xmlstream"
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
@@ -66,71 +67,26 @@ func (c *Client) omemoService() *nxomemo.Service {
 	return c.omemo
 }
 
-func (c *Client) handleOMEMOMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok || start.Name.Local != "encrypted" {
-		return nil
-	}
-	sid, keys, payload, err := decodeEncryptedElement(start, t)
-	if err != nil {
-		c.emit(Event{Type: EventMessage, Chat: ChatMessage{
-			ID: msg.ID, ConvJID: bareString(msg.From), From: bareString(msg.From),
-			Body: "[OMEMO: parse error]", Encrypted: true, Undecryptable: true,
-		}})
-		return nil
-	}
-	c.deliverOMEMO(msg, sid, keys, payload, false)
-	return nil
-}
-
-func decodeEncryptedElement(start xml.StartElement, t xml.TokenReader) (uint32, map[string][]omemolib.RecipientKey, []byte, error) {
-	d := xml.NewTokenDecoder(t)
-	return nxomemo.ParseEncryptedStart(d, start)
-}
-
-func (c *Client) deliverOMEMO(msg stanza.Message, sid uint32, keys map[string][]omemolib.RecipientKey, payload []byte, carbon bool) {
+// deliverOMEMO decrypts an OMEMO message and emits it with the metadata of
+// the stanza it came in.
+func (c *Client) deliverOMEMO(p parsedMessage, cm ChatMessage) {
 	svc := c.omemoService()
-	sender := bareString(msg.From)
-	isMUC := msg.Type == stanza.GroupChatMessage
-	resourceNick := msg.From.Resourcepart()
-	oid := ""
-	if isMUC && msg.ID != "" {
-		c.mu.Lock()
-		oid = c.pendingOccupant[msg.ID]
-		c.mu.Unlock()
-	}
-	nick := resourceNick
-	if isMUC {
-		nick = c.mucDisplayNick(sender, resourceNick, oid, false)
-		if real := c.occupantRealJID(sender, nick); real != "" {
+	sender := bareString(p.Msg.From)
+	if cm.IsMUC {
+		if real := c.occupantRealJID(cm.ConvJID, p.Msg.From.Resourcepart()); real != "" {
 			sender = real
 		}
+	} else if cm.Out {
+		sender = c.selfBare()
 	}
-	out := false
-	if svc != nil && svc.Enabled() && sender == svc.Manager().LocalDevice().JID {
-		out = true
-	}
-	conv := bareString(msg.From)
-	if isMUC {
-		conv = bareString(msg.From) // room bare
-	} else if out {
-		conv = bareString(msg.To)
-	}
-	cm := ChatMessage{
-		ID: msg.ID, ConvJID: conv, From: bareString(msg.From), To: bareString(msg.To),
-		Out: out, Carbon: carbon, Encrypted: true, IsMUC: isMUC, Nick: nick, OccupantID: oid,
-	}
+	cm.Encrypted = true
 	if svc == nil || !svc.Enabled() {
 		cm.Body = "[OMEMO encrypted — enable omemo in config]"
 		cm.Undecryptable = true
 		c.emit(Event{Type: EventMessage, Chat: cm})
 		return
 	}
-	body, err := svc.Decrypt(context.Background(), sender, sid, keys, payload)
+	body, err := svc.Decrypt(context.Background(), sender, p.OMEMO.SID, p.OMEMO.Keys, p.OMEMO.Payload)
 	if err != nil {
 		c.log.Warn("omemo decrypt", "err", err, "from", sender)
 		cm.Body = "[OMEMO undecryptable: " + err.Error() + "]"
@@ -142,14 +98,10 @@ func (c *Client) deliverOMEMO(msg stanza.Message, sid uint32, keys map[string][]
 		c.emit(Event{Type: EventStatus, Message: "omemo session established with " + sender})
 		return
 	}
-	cm.Body = body
 	cm.Decrypted = true
-	cm.IsMe = isMeCommand(body)
-	cm.IsURL = isHTTPURL(body)
-	c.emit(Event{Type: EventMessage, Chat: cm})
+	c.emitBody(p, cm, body)
 }
 
-// OMEMOLocalFingerprint returns the local device fingerprint.
 func (c *Client) OMEMOLocalFingerprint(ctx context.Context) (string, error) {
 	svc := c.omemoService()
 	if svc == nil {

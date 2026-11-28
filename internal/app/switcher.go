@@ -6,44 +6,37 @@ package app
 import (
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/sahilm/fuzzy"
-
-	"gitlab.com/nurinet/nurix/internal/xmpp"
 )
 
-// filterChats orders chats by the latest message, then fuzzy-filters name and JID.
-func filterChats(roster []xmppclient.RosterItem, query string, recent map[string]time.Time) []xmppclient.RosterItem {
-	ordered := append([]xmppclient.RosterItem(nil), roster...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		ti := recent[ordered[i].JID]
-		tj := recent[ordered[j].JID]
-		if !ti.Equal(tj) {
-			return ti.After(tj)
+// byRecency returns a copy of chats, newest activity first.
+func byRecency(chats []Chat) []Chat {
+	out := append([]Chat(nil), chats...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastActivity != out[j].LastActivity {
+			return out[i].LastActivity > out[j].LastActivity
 		}
-		return strings.ToLower(displayName(ordered[i])) < strings.ToLower(displayName(ordered[j]))
+		return strings.ToLower(chatLabel(out[i])) < strings.ToLower(chatLabel(out[j]))
 	})
+	return out
+}
+
+// filterChats fuzzy-filters on the label and JID. An empty query keeps recency order.
+func filterChats(chats []Chat, query string) []Chat {
+	ordered := byRecency(chats)
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return ordered
 	}
 	targets := make([]string, len(ordered))
-	for i, item := range ordered {
-		targets[i] = displayName(item) + " " + item.JID
+	for i, c := range ordered {
+		targets[i] = chatLabel(c) + " " + c.JID
 	}
 	matches := fuzzy.Find(query, targets)
-	out := make([]xmppclient.RosterItem, 0, len(matches))
+	out := make([]Chat, 0, len(matches))
 	for _, match := range matches {
 		out = append(out, ordered[match.Index])
 	}
 	return out
-}
-
-func (m Model) switcherKey(name string) bool {
-	want := m.cfg.Keybindings.QuickSwitcher
-	if want == "" {
-		want = "ctrl+k"
-	}
-	return name == want || name == "cmd+k" || name == "super+k"
 }

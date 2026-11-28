@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"mellium.im/xmlstream"
@@ -57,50 +58,34 @@ func (c *Client) setupOX(ctx context.Context) {
 	c.emit(Event{Type: EventStatus, Message: "ox ready fp " + store.Fingerprint()})
 }
 
-func (c *Client) handleOXMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok || start.Name.Local != "openpgp" {
-		return nil
-	}
-	d := xml.NewTokenDecoder(t)
-	b64, err := ox.ParseOpenPGPStart(d, start)
-	if err != nil {
-		return nil
-	}
+// deliverOX decrypts an OX message (XEP-0374) and emits it with the metadata
+// of the stanza it came in.
+func (c *Client) deliverOX(p parsedMessage, cm ChatMessage) {
 	c.mu.Lock()
 	store := c.oxStore
 	c.mu.Unlock()
-	cm := ChatMessage{
-		ID: msg.ID, ConvJID: bareString(msg.From), From: bareString(msg.From),
-		To: bareString(msg.To), Encrypted: true, IsMUC: msg.Type == stanza.GroupChatMessage,
-	}
+	cm.Encrypted = true
+	cm.OX = true
 	if store == nil {
 		cm.Body = "[OX encrypted — enable ox in config]"
 		cm.Undecryptable = true
 		c.emit(Event{Type: EventMessage, Chat: cm})
-		return nil
+		return
 	}
-	peer, _ := store.LoadPeerPublic(bareString(msg.From))
+	peer, _ := store.LoadPeerPublic(bareString(p.Msg.From))
 	var peers openpgp.EntityList
 	if peer != nil {
 		peers = openpgp.EntityList{peer}
 	}
-	body, err := ox.DecryptMessage(store.Entity(), peers, b64)
+	body, err := ox.DecryptMessage(store.Entity(), peers, p.OpenPGP)
 	if err != nil {
 		cm.Body = "[OX undecryptable: " + err.Error() + "]"
 		cm.Undecryptable = true
 		c.emit(Event{Type: EventMessage, Chat: cm})
-		return nil
+		return
 	}
-	cm.Body = body
 	cm.Decrypted = true
-	cm.IsMe = isMeCommand(body)
-	c.emit(Event{Type: EventMessage, Chat: cm})
-	return nil
+	c.emitBody(p, cm, body)
 }
 
 func (c *Client) sendOXChat(ctx context.Context, session *xmpp.Session, toBare, body string) error {
@@ -142,8 +127,8 @@ func (c *Client) sendOXChat(ctx context.Context, session *xmpp.Session, toBare, 
 	}
 	c.emit(Event{Type: EventMessage, Chat: ChatMessage{
 		ID: id, ConvJID: toBare, From: session.LocalAddr().Bare().String(),
-		To: toBare, Body: body, Out: true, Encrypted: true, Decrypted: true,
-		IsMe: isMeCommand(body), Receipt: "requested",
+		To: toBare, Body: body, Out: true, Encrypted: true, Decrypted: true, OX: true,
+		IsMe: isMeCommand(body), Receipt: "requested", Time: time.Now(),
 	}})
 	return nil
 }

@@ -1,8 +1,9 @@
 # ~/.config/nurix/config.toml
+# The password is never stored here. NuriX asks for it, or reads NURIX_PASSWORD.
 
 [ui]
 theme = "monokai-neon"
-roster_width = 30
+room_list_width = 30
 member_list_width = 24
 show_room_list = true
 show_members = true
@@ -14,16 +15,21 @@ command_palette = "ctrl+p"
 quick_switcher = "ctrl+k"
 toggle_room_list = "ctrl+b"
 toggle_members = "ctrl+shift+b"
-next_chat = "ctrl+n"
-help = "?"
+next_room = "ctrl+n"
+prev_message = "ctrl+["
+next_message = "ctrl+]"
+reply = "ctrl+r"
+react = "ctrl+y"
+redact = "ctrl+x"
+edit = "ctrl+e"
 
-[paths]
-# empty keeps $HOME/NuriNet/NuriX
-url_grabber = ""
+# Any palette command id can be bound. An empty chord stays unbound.
+[keybindings.commands]
+"about" = ""
+"url-grabber" = ""
 
 [[accounts]]
 jid = "user@example.com"
-# password: prompted at connect, or set NURIX_PASSWORD
 resource = "nurix"
 priority = 5
 
@@ -32,7 +38,18 @@ omemo = true
 ox = false
 http_upload = true
 mam = true
-carbons = true
-muc = true
+typing = true
+receipts = true
 url_grabber = false
 
+[paths]
+# empty keeps $HOME/NuriNet/NuriX
+url_grabber = ""
+# empty uses the url_grabber directory
+messages = ""
+# empty keeps ~/.local/state/nurix and ~/.cache/nurix
+state = ""
+cache = ""
+
+[mcp]
+enabled = false
