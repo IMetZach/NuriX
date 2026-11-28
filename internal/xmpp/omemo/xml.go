@@ -21,7 +21,7 @@ const (
 
 // DeviceListXML is the PEP devices payload.
 type DeviceListXML struct {
-	XMLName xml.Name         `xml:"urn:xmpp:omemo:2 devices"`
+	XMLName xml.Name          `xml:"urn:xmpp:omemo:2 devices"`
 	Devices []deviceIDAttrXML `xml:"device"`
 }
 
@@ -54,8 +54,8 @@ type EncryptedXML struct {
 		Keys []struct {
 			JID  string `xml:"jid,attr"`
 			Keys []struct {
-				RID uint32 `xml:"rid,attr"`
-				KEX string `xml:"kex,attr"`
+				RID  uint32 `xml:"rid,attr"`
+				KEX  string `xml:"kex,attr"`
 				Data string `xml:",chardata"`
 			} `xml:"key"`
 		} `xml:"keys"`
