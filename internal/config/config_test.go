@@ -58,3 +58,26 @@ resource = "test"
 		t.Fatalf("account = %+v ok=%v", a, ok)
 	}
 }
+
+func TestLoadFileExplicit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "work.toml")
+	body := `
+[ui]
+theme = "from-file"
+roster_width = 22
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UI.Theme != "from-file" || cfg.UI.RosterWidth != 22 {
+		t.Fatalf("cfg = %+v", cfg.UI)
+	}
+	if cfg.ConfigDir != dir {
+		t.Fatalf("config dir = %q", cfg.ConfigDir)
+	}
+}
