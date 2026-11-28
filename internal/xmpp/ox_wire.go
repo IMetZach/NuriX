@@ -12,7 +12,7 @@ import (
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
 
-	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
+	"github.com/IMetZach/NuriX/internal/xmpp/ox"
 )
 
 // SetOXEnabled toggles OX preference.

@@ -10,9 +10,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"gitlab.com/nurinet/nurix/internal/command"
-	"gitlab.com/nurinet/nurix/internal/storage"
-	"gitlab.com/nurinet/nurix/internal/xmpp"
+	"github.com/IMetZach/NuriX/internal/command"
+	"github.com/IMetZach/NuriX/internal/storage"
+	"github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 // registerCommands fills the palette. Ids and titles follow NuriMat where XMPP

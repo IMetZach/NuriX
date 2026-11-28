@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 // Download fetches the file a message links to (an XEP-0066 URL or a body

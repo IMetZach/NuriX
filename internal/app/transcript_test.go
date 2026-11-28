@@ -10,10 +10,10 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"gitlab.com/nurinet/nurix/internal/config"
-	"gitlab.com/nurinet/nurix/internal/storage"
-	"gitlab.com/nurinet/nurix/internal/ui"
-	"gitlab.com/nurinet/nurix/internal/xmpp"
+	"github.com/IMetZach/NuriX/internal/config"
+	"github.com/IMetZach/NuriX/internal/storage"
+	"github.com/IMetZach/NuriX/internal/ui"
+	"github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 func modelWithChat(t *testing.T, msgs []storage.Message) (Model, *storage.DB) {

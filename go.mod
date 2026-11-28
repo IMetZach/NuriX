@@ -1,4 +1,4 @@
-module gitlab.com/nurinet/nurix
+module github.com/IMetZach/NuriX
 
 go 1.27.4
 

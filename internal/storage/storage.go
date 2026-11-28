@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"gitlab.com/nurinet/nurix/internal/config"
+	"github.com/IMetZach/NuriX/internal/config"
 )
 
 var (

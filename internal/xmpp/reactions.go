@@ -11,7 +11,7 @@ import (
 
 	"mellium.im/xmlstream"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 // ToggleReaction adds emoji to your reactions on target, or removes it when
