@@ -3,6 +3,7 @@ module gitlab.com/nurinet/nurix
 go 1.26.8
 
 require (
+	github.com/IMetZach/LibNuri v0.0.0-20261128060134-9685b70bde5d
 	github.com/ProtonMail/go-crypto v1.5.1
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
