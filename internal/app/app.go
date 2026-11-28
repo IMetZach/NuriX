@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,11 +15,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"gitlab.com/nurinet/nurix/internal/command"
-	"gitlab.com/nurinet/nurix/internal/config"
-	"gitlab.com/nurinet/nurix/internal/storage"
-	"gitlab.com/nurinet/nurix/internal/ui"
-	"gitlab.com/nurinet/nurix/internal/xmpp"
+	"github.com/IMetZach/NuriX/internal/command"
+	"github.com/IMetZach/NuriX/internal/config"
+	"github.com/IMetZach/NuriX/internal/storage"
+	"github.com/IMetZach/NuriX/internal/ui"
+	xmppclient "github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 type focus int
@@ -1259,21 +1258,4 @@ func itoa(n int) string {
 		return "0"
 	}
 	return fmt.Sprintf("%d", n)
-}
-
-// BuiltinThemesDir finds the shipped themes directory.
-func BuiltinThemesDir() string {
-	candidates := []string{"themes", filepath.Join("..", "themes")}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append([]string{
-			filepath.Join(filepath.Dir(exe), "themes"),
-			filepath.Join(filepath.Dir(exe), "..", "themes"),
-		}, candidates...)
-	}
-	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && st.IsDir() {
-			return c
-		}
-	}
-	return "themes"
 }
