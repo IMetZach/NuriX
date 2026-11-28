@@ -224,8 +224,10 @@ func (c *Client) handleMessage(p parsedMessage) {
 		return
 	}
 	if p.Carbon != nil {
-		// XEP-0280: only this account's server may deliver a carbon.
-		if bareString(p.Msg.From) != c.selfBare() || p.Msg.From.Resourcepart() != "" {
+		// XEP-0280: only this account may deliver a carbon. A stanza with no
+		// from comes from the account itself (RFC 6120 §8.1.2.1).
+		from := p.Msg.From.String()
+		if from != "" && from != c.selfBare() {
 			return
 		}
 		c.handleInbound(*p.Carbon, inbound{carbon: true, sent: p.CarbonSent})

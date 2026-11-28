@@ -22,4 +22,7 @@
 - The URL grabber keeps the file name a chat first used. A name another chat owns gets the JID added.
 - `[paths] state` and `[paths] cache` move the database, the log, the OMEMO store, the OX keys, avatars, and downloads. OMEMO and OX keys now live in the state directory; an existing store in the cache is moved there once.
 - A second NuriX on the same state directory exits and names the directory.
+- `nurix --headless` speaks MCP on stdin and stdout when `[mcp] enabled` is true. The tools are `status`, `list_chats`, `list_messages`, `list_members`, `send_message`, `join_room`, `leave_room`, and `login`. The terminal launch does not speak MCP. The MCP library is `github.com/modelcontextprotocol/go-sdk` (Apache-2.0, with residual MIT).
+- A message you send from another client shows here as it should. The copy from your server was dropped before.
+- The cyan diamond means NuriX would encrypt what you send to that chat.
 - Room members' roles and JIDs are read correctly, so encryption in rooms and moderation see them. A contact's away status is no longer reset to available.

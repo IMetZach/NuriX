@@ -274,9 +274,3 @@ func (db *DB) Search(conv, query string, limit int) ([]Message, error) {
 	}
 	return scanMessages(rows)
 }
-
-// ChatEncrypted reports whether a chat has carried encrypted messages.
-func (db *DB) ChatEncrypted(conv string) bool {
-	var one int
-	return db.sql.QueryRow(`SELECT 1 FROM messages WHERE conv = ? AND encrypted != '' LIMIT 1`, conv).Scan(&one) == nil
-}

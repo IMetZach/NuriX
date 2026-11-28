@@ -748,7 +748,7 @@ func (m *Model) reload() {
 	m.chats = buildChats(m.client.Roster(), stored, m.client.Self())
 	for i := range m.chats {
 		if db != nil && !m.chats[i].Room {
-			m.chats[i].Encrypted = db.ChatEncrypted(m.chats[i].JID) || m.client.OMEMOIsRequired(m.chats[i].JID)
+			m.chats[i].Encrypted = m.client.WouldEncrypt(m.chats[i].JID)
 		}
 		if m.chats[i].Name == "" && db != nil {
 			if name := db.ChatName(m.chats[i].JID); name != "" {

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"gitlab.com/nurinet/nurix/internal/app"
 	"gitlab.com/nurinet/nurix/internal/command"
 	"gitlab.com/nurinet/nurix/internal/config"
+	"gitlab.com/nurinet/nurix/internal/mcp"
 	"gitlab.com/nurinet/nurix/internal/storage"
 	"gitlab.com/nurinet/nurix/internal/ui"
 	"gitlab.com/nurinet/nurix/internal/xmpp"
@@ -37,14 +39,16 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if headless {
-		return errors.New("MCP is not in this build, so --headless cannot start")
-	}
 	cfg, err := config.LoadFile(configPath)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	cfg.UseCommandIDs(command.IDs)
+	if headless {
+		if err := mcp.Check(cfg.MCP.Enabled); err != nil {
+			return err
+		}
+	}
 
 	stateDir, err := cfg.StateDir()
 	if err != nil {
@@ -102,9 +106,28 @@ func run(args []string) error {
 	client.UseSaveDirs(grabDir, messageDir)
 	defer client.Disconnect()
 
+	if headless {
+		return serveHeadless(client, cfg, logger)
+	}
 	p := tea.NewProgram(app.New(cfg, theme, client, logger), tea.WithAltScreen())
 	_, err = p.Run()
 	return err
+}
+
+// serveHeadless runs the MCP server. It connects at once when NURIX_PASSWORD
+// is set; otherwise the login tool connects.
+func serveHeadless(client *xmppclient.Client, cfg config.Config, logger *slog.Logger) error {
+	go func() {
+		for range client.Events() {
+		}
+	}()
+	acct, _ := cfg.PrimaryAccount()
+	if pass := os.Getenv("NURIX_PASSWORD"); pass != "" && acct.JID != "" {
+		if err := client.Connect(context.Background(), acct.JID, pass, acct.Resource); err != nil && logger != nil {
+			logger.Info("connect", "err", err)
+		}
+	}
+	return mcp.Serve(context.Background(), client, acct, app.Version(), logger)
 }
 
 func parseArgs(args []string) (bool, string, error) {

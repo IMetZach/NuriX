@@ -205,3 +205,15 @@ func TestRefFor(t *testing.T) {
 		t.Fatal("refFor")
 	}
 }
+
+func TestCarbonWithoutFromAccepted(t *testing.T) {
+	c := New(nil)
+	c.self.Store("me@example.com")
+	ev := feed(t, c, `<message xmlns="jabber:client" to="me@example.com/a" type="chat">
+		<sent xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0">
+			<message xmlns="jabber:client" id="x" from="me@example.com/b" to="bob@example.com" type="chat"><body>from my phone</body></message>
+		</forwarded></sent></message>`)
+	if ev.Type != EventMessage || !ev.Chat.Out || !ev.Chat.Carbon || ev.Chat.ConvJID != "bob@example.com" {
+		t.Fatalf("event = %+v", ev)
+	}
+}

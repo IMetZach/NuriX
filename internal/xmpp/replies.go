@@ -105,7 +105,15 @@ func localOf(bare string) string {
 	return bare
 }
 
-// wouldEncrypt reports whether SendChat would encrypt a message to conv.
+// WouldEncrypt reports whether SendChat would encrypt a message to conv:
+// OMEMO is on, OX is preferred for it, or the contact requires OMEMO.
+func (c *Client) WouldEncrypt(conv string) bool {
+	if c.wouldEncrypt(conv) {
+		return true
+	}
+	return c.OMEMOIsRequired(conv)
+}
+
 func (c *Client) wouldEncrypt(conv string) bool {
 	c.mu.Lock()
 	_, isRoom := c.rooms[conv]
