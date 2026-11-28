@@ -75,3 +75,10 @@ func TestBlocksFrameXEP0393Pre(t *testing.T) {
 		t.Fatalf("rows = %q", rows)
 	}
 }
+
+func TestFitDropsPresentationSelector(t *testing.T) {
+	out := Fit("\u2764\uFE0F 1", 6)
+	if out != "\u2764 1   " || lipgloss.Width(out) != 6 {
+		t.Fatalf("fit = %q", out)
+	}
+}

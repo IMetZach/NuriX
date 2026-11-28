@@ -56,13 +56,18 @@ func NewStyles(t Theme) Styles {
 	}
 }
 
+// presentation drops U+FE0F. Terminals disagree on how wide an emoji with
+// that selector is, and a row that is one cell off breaks the pane border.
+// The base character has one width everywhere.
+var presentation = strings.NewReplacer("\n", " ", "\uFE0F", "")
+
 // Fit pads or clips s to width, counting visible cells. Escape sequences in s
 // are kept whole.
 func Fit(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	s = strings.ReplaceAll(s, "\n", " ")
+	s = presentation.Replace(s)
 	if w := lipgloss.Width(s); w <= width {
 		return s + strings.Repeat(" ", width-w)
 	}
@@ -80,7 +85,7 @@ func Paint(style lipgloss.Style, text string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	text = strings.ReplaceAll(text, "\n", " ")
+	text = presentation.Replace(text)
 	if lipgloss.Width(text) > width {
 		text = ansi.Truncate(text, width, "")
 	}
