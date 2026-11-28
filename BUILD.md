@@ -11,6 +11,7 @@
 make build          # writes bin/nurix
 make run            # build and run
 make test
+make test-prosody   # integration test against a throwaway Prosody
 make lint           # golangci-lint if present, else go vet
 make tidy
 ```
@@ -21,9 +22,17 @@ make tidy
 go build -o bin/nurix ./cmd/nurix
 ```
 
-## Packaging (later)
+## Integration tests
 
-Homebrew, Omarchy, Fedora, and Ubuntu packages will be published by a GitHub Actions workflow in this repository. See [packaging.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/packaging.md). Not part of Phase 0.
+`make test-prosody` starts a throwaway Prosody on localhost, logs in over TLS, joins and leaves a room, and stops the server. It needs `prosody` and `openssl` on `PATH` (`apt install prosody` on Debian). [test/integration/prosody.sh](test/integration/prosody.sh) keeps everything in a temporary directory and makes its own CA, which the test trusts through `SSL_CERT_FILE`.
+
+```bash
+make test-prosody
+```
+
+`make test-integration` runs the same test against a server you already have. It is skipped unless `NURIX_INTEGRATION=1`, with `NURIX_TEST_JID` and `NURIX_TEST_PASSWORD` set, and `NURIX_TEST_MUC` for the room check.
+
+GitHub Actions runs the unit tests on Linux and macOS and this integration test against Prosody on every push and pull request (`.github/workflows/test.yml`).
 
 ## Development
 
@@ -32,5 +41,3 @@ Optional live reload with [air](https://github.com/air-verse/air):
 ```bash
 air -c .air.toml   # if configured
 ```
-
-Integration tests against Prosody are planned for Phase 1+.

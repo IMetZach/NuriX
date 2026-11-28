@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 func TestMessageFileName(t *testing.T) {

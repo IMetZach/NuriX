@@ -10,6 +10,9 @@ import (
 )
 
 func TestVersionReadsFile(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = ""
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte("99.01\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -23,6 +26,15 @@ func TestVersionReadsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := Version(); got != "99.01" {
+		t.Fatalf("version: %q", got)
+	}
+}
+
+func TestVersionPrefersStamp(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "26.12\n"
+	if got := Version(); got != "26.12" {
 		t.Fatalf("version: %q", got)
 	}
 }

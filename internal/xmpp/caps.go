@@ -12,11 +12,11 @@ import (
 	"mellium.im/xmpp/disco/info"
 	"mellium.im/xmpp/mux"
 
-	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
-	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
+	nxomemo "github.com/IMetZach/NuriX/internal/xmpp/omemo"
+	"github.com/IMetZach/NuriX/internal/xmpp/ox"
 )
 
-const capsNode = "https://gitlab.com/nurinet/nurix"
+const capsNode = "https://github.com/IMetZach/NuriX"
 
 // nurixFeatures advertises disco features and identity for entity caps.
 type nurixFeatures struct {

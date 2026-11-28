@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 func TestExtractURLs(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"mellium.im/xmpp/pubsub"
 	"mellium.im/xmpp/stanza"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 const (

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	xmppclient "gitlab.com/nurinet/nurix/internal/xmpp"
+	xmppclient "github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 // Prosody smoke test. Requires:

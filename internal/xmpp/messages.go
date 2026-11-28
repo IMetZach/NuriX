@@ -19,8 +19,8 @@ import (
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
-	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
+	"github.com/IMetZach/NuriX/internal/storage"
+	"github.com/IMetZach/NuriX/internal/xmpp/ox"
 )
 
 // UseDB makes the client write messages, edits, receipts, and markers to db

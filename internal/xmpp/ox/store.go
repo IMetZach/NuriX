@@ -15,7 +15,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 const (

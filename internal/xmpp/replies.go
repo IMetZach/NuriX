@@ -12,7 +12,7 @@ import (
 
 	"mellium.im/xmlstream"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 // replyQuote is the XEP-0428 fallback line for clients without XEP-0461.

@@ -17,8 +17,8 @@ import (
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
 
-	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
-	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
+	nxomemo "github.com/IMetZach/NuriX/internal/xmpp/omemo"
+	"github.com/IMetZach/NuriX/internal/xmpp/ox"
 )
 
 const (

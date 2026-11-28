@@ -15,8 +15,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"gitlab.com/nurinet/nurix/internal/config"
-	"gitlab.com/nurinet/nurix/internal/xmpp"
+	"github.com/IMetZach/NuriX/internal/config"
+	"github.com/IMetZach/NuriX/internal/xmpp"
 )
 
 // ErrDisabled means a headless launch was asked for while [mcp] enabled is false.

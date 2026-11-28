@@ -10,7 +10,7 @@ import (
 	omemo "github.com/jim-ww/omemo-go"
 	"mellium.im/xmpp"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
+	"github.com/IMetZach/NuriX/internal/storage"
 )
 
 // Service wraps omemo-go Manager with mellium PEP transport and SQLite store.

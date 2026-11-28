@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,17 +33,18 @@ import (
 	"mellium.im/xmpp/version"
 	"mellium.im/xmpp/xtime"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
-	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
-	"gitlab.com/nurinet/nurix/internal/xmpp/ox"
+	"github.com/IMetZach/NuriX/internal/storage"
+	nxomemo "github.com/IMetZach/NuriX/internal/xmpp/omemo"
+	"github.com/IMetZach/NuriX/internal/xmpp/ox"
 )
 
 // Client wraps a mellium XMPP session.
 type Client struct {
-	log    *slog.Logger
-	events chan Event
-	db     atomic.Pointer[storage.DB]
-	self   atomic.Value // bare JID string
+	version string
+	log     *slog.Logger
+	events  chan Event
+	db      atomic.Pointer[storage.DB]
+	self    atomic.Value // bare JID string
 
 	mamMu      sync.Mutex
 	mamPending map[string]*mamQuery
@@ -92,6 +94,17 @@ type roomInfo struct {
 	Name    string
 	Subject string
 	Nick    string // our nick in the room
+}
+
+// SetVersion sets the version this client reports to software version
+// queries (XEP-0092). Call it before Connect.
+func (c *Client) SetVersion(v string) { c.version = strings.TrimSpace(v) }
+
+func (c *Client) softwareVersion() string {
+	if c.version == "" {
+		return "unknown"
+	}
+	return c.version
 }
 
 // New creates a client.
@@ -193,7 +206,7 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 		stanza.NSClient,
 		append([]mux.Option{
 			ping.Handle(),
-			version.Handle(version.Query{Name: "nurix", Version: "0.7.0", OS: runtime.GOOS}),
+			version.Handle(version.Query{Name: "nurix", Version: c.softwareVersion(), OS: runtime.GOOS}),
 			xtime.Handle(xtime.Handler{}),
 			muc.HandleClient(mucClient),
 			muc.HandleInvite(c.handleInvite),

@@ -13,8 +13,8 @@ import (
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
 
-	"gitlab.com/nurinet/nurix/internal/storage"
-	nxomemo "gitlab.com/nurinet/nurix/internal/xmpp/omemo"
+	"github.com/IMetZach/NuriX/internal/storage"
+	nxomemo "github.com/IMetZach/NuriX/internal/xmpp/omemo"
 )
 
 // SetOMEMOEnabled toggles OMEMO preference (applied during Connect).

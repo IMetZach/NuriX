@@ -3,7 +3,7 @@
 ## Project
 
 - **Binary:** `nurix` (display: NuriX)
-- **Module:** `gitlab.com/nurinet/nurix`
+- **Module:** `github.com/IMetZach/NuriX`
 - **Suite:** NuriNet — https://github.com/IMetZach/NuriNet
 - **Plan:** [plans/NuriX](https://github.com/IMetZach/NuriMeta/tree/main/plans/NuriX) in NuriMeta. This repository keeps no plan or phase files. Check a box there when a feature lands.
 - **Scope now:** Phases 0–12 are in the client. Phases 8–12 are the [NuriMat parity plan](https://github.com/IMetZach/NuriMeta/blob/main/plans/NuriX/nurimat-parity-plan.md): NuriX's look, keys, and features follow NuriMat. When the two disagree about the UI, NuriMat wins. `cmd/nurix` starts the terminal UI; `--headless` serves stdio MCP.
@@ -27,21 +27,20 @@ cmd/nurix/          entrypoint
 internal/app/       Bubble Tea models
 internal/command/   aliases the LibNuri palette registry; this app registers commands
 internal/config/    XDG + TOML loading
-internal/ui/        themes, shared widgets
+internal/ui/        styles and shared widgets; the theme type and loader come from LibNuri
 internal/xmpp/      session client; one feature per file (see naming bible §8)
 internal/xmpp/omemo OMEMO crypto
 internal/xmpp/ox    OX crypto
 internal/mcp/       stdio MCP server
 internal/storage/   XDG paths, lock, and SQLite
-themes/             built-in themes
 docs/xeps.md        supported XEPs
 ```
 
-Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, `messages.go`, `replies.go`, `reactions.go`, `retract.go`, `membership.go`, `contacts.go`, `media.go`, `report.go`, `grab.go`, `save.go`, and the rest) are named for the capability they own. `parse.go` reads each whole `<message>` and `<presence>` before mellium's mux sees a copy; do not register per-child message handlers on the mux for content NuriX stores. Test against a local Prosody (`docker-compose.prosody.yml`, or `testdata/prosody.cfg.lua`). Library names are defined in the NuriNet naming bible, section 8. Do not add `phaseN` files.
+Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, `messages.go`, `replies.go`, `reactions.go`, `retract.go`, `membership.go`, `contacts.go`, `media.go`, `report.go`, `grab.go`, `save.go`, and the rest) are named for the capability they own. `parse.go` reads each whole `<message>` and `<presence>` before mellium's mux sees a copy; do not register per-child message handlers on the mux for content NuriX stores. Test against a local Prosody with `make test-prosody` ([test/integration/prosody.sh](test/integration/prosody.sh) and `testdata/prosody.cfg.lua`). CI runs it on every push and pull request. Library names are defined in the NuriNet naming bible, section 8. Do not add `phaseN` files.
 
 ## Shared libraries
 
-Keep reusable helpers in `internal/` until a package moves to [LibNuri](https://github.com/IMetZach/LibNuri). Do not extract a package while adding a feature.
+Keep reusable helpers in `internal/` until a package moves to [LibNuri](https://github.com/IMetZach/LibNuri). Do not extract a package while adding a feature. LibNuri already holds the palette registry (`command`), the theme type and loader with the embedded `monokai-neon` palette (`theme`), and the XDG directory helpers (`xdg`). `make build` stamps `VERSION` into the binary with `-ldflags -X`; the binary falls back to reading the file.
 
 ## Naming
 
