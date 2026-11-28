@@ -5,7 +5,7 @@
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — https://github.com/IMetZach/NuriNet
-- **Plan:** [plans/NuriX](https://github.com/IMetZach/NuriMeta/tree/main/plans/NuriX) in NuriMeta. This repository keeps a pointer at `xmpp-tui-client-plan.md`.
+- **Plan:** [plans/NuriX](https://github.com/IMetZach/NuriMeta/tree/main/plans/NuriX) in NuriMeta. This repository keeps no plan or phase files. Check a box there when a feature lands.
 - **Scope now:** Phases 0–7 are in the client. `cmd/nurix` starts the terminal UI.
 
 ## Conventions

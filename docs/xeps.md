@@ -98,4 +98,4 @@ Integration: `make test-integration` (build tag `integration`; needs Prosody + e
 
 ## Later
 
-See `xmpp-tui-client-plan.md` for Stream Management, IBB, full Jingle A/V, etc.
+See [xmpp-tui-client-plan.md](https://github.com/IMetZach/NuriMeta/blob/main/plans/NuriX/xmpp-tui-client-plan.md) in NuriMeta for Stream Management, IBB, full Jingle A/V, etc.
