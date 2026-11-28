@@ -1,3 +1,6 @@
+// Copyright (C) 2026 NuriNet contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package xmppclient
 
 import (
@@ -34,6 +37,12 @@ func (n nurixFeatures) ForFeatures(node string, f func(info.Feature) error) erro
 		nsAttention,
 		nsOccupantID,
 		nsMood,
+		nsReplace,
+		nsSID,
+		nsReply,
+		nsReactions,
+		nsRetract,
+		nsOOB,
 	}
 	if n.omemo {
 		feats = append(feats, nxomemo.NS)

@@ -6,7 +6,7 @@
 - **Module:** `gitlab.com/nurinet/nurix`
 - **Suite:** NuriNet — https://github.com/IMetZach/NuriNet
 - **Plan:** [plans/NuriX](https://github.com/IMetZach/NuriMeta/tree/main/plans/NuriX) in NuriMeta. This repository keeps no plan or phase files. Check a box there when a feature lands.
-- **Scope now:** Phases 0–7 are in the client. `cmd/nurix` starts the terminal UI.
+- **Scope now:** Phases 0–12 are in the client. Phases 8–12 are the [NuriMat parity plan](https://github.com/IMetZach/NuriMeta/blob/main/plans/NuriX/nurimat-parity-plan.md): NuriX's look, keys, and features follow NuriMat. When the two disagree about the UI, NuriMat wins. `cmd/nurix` starts the terminal UI; `--headless` serves stdio MCP.
 
 ## Conventions
 
@@ -14,6 +14,7 @@
 - TUI: Charm Bubble Tea + Bubbles + Lip Gloss
 - XMPP: mellium.im/xmpp
 - Config: koanf + TOML, XDG paths (`~/.config/nurix/`)
+- State: SQLite at `~/.local/state/nurix/nurix.db`, mode `0600`. The XMPP client writes it; the view and the MCP server read it
 - Logging: `log/slog` under XDG state
 - Command Palette: `Ctrl+P` — the registry is `github.com/IMetZach/LibNuri/command`. This app registers its own commands.
 - Default theme: `monokai-neon`
@@ -29,12 +30,13 @@ internal/ui/        themes, shared widgets
 internal/xmpp/      session client; one feature per file (see naming bible §8)
 internal/xmpp/omemo OMEMO crypto
 internal/xmpp/ox    OX crypto
-internal/storage/   cache paths
+internal/mcp/       stdio MCP server
+internal/storage/   XDG paths, lock, and SQLite
 themes/             built-in themes
 docs/xeps.md        supported XEPs
 ```
 
-Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, and the rest) are named for the capability they own. Library names are defined in the NuriNet naming bible, section 8. Do not add `phaseN` files.
+Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, `messages.go`, `replies.go`, `reactions.go`, `retract.go`, `membership.go`, `contacts.go`, `media.go`, `report.go`, `grab.go`, `save.go`, and the rest) are named for the capability they own. `parse.go` reads each whole `<message>` and `<presence>` before mellium's mux sees a copy; do not register per-child message handlers on the mux for content NuriX stores. Test against a local Prosody (`docker-compose.prosody.yml`, or `testdata/prosody.cfg.lua`). Library names are defined in the NuriNet naming bible, section 8. Do not add `phaseN` files.
 
 ## Shared libraries
 

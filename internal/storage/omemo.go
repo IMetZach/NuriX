@@ -1,3 +1,6 @@
+// Copyright (C) 2026 NuriNet contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package storage
 
 import (
@@ -5,11 +8,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
+	"os"
 
 	omemo "github.com/jim-ww/omemo-go"
-
-	"gitlab.com/nurinet/nurix/internal/config"
 )
 
 // OmemoStore is a SQLite-backed omemo.Store.
@@ -17,12 +18,19 @@ type OmemoStore struct {
 	db *sql.DB
 }
 
-// OpenOmemo opens (or creates) the OMEMO state database under XDG cache.
+// OpenOmemo opens (or creates) the OMEMO state database in the state directory.
 func OpenOmemo() (*OmemoStore, error) {
 	if err := EnsureDirs(); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(config.AppCacheDir(), "omemo.db")
+	path, err := CryptoPath("omemo.db")
+	if err != nil {
+		return nil, err
+	}
+	if f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600); err == nil {
+		f.Close()
+		_ = os.Chmod(path, 0o600)
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err

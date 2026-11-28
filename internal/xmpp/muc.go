@@ -1,3 +1,6 @@
+// Copyright (C) 2026 NuriNet contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package xmppclient
 
 import (
@@ -9,21 +12,12 @@ import (
 	"time"
 	"unicode"
 
-	"mellium.im/xmlstream"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
-	"mellium.im/xmpp/mux"
 	"mellium.im/xmpp/ping"
-	"mellium.im/xmpp/stanza"
 )
 
 const nsOccupantID = "urn:xmpp:occupant-id:0"
-
-func (c *Client) occupantMuxOpts() []mux.Option {
-	return []mux.Option{
-		mux.MessageFunc(stanza.GroupChatMessage, xml.Name{Space: nsOccupantID, Local: "occupant-id"}, c.handleOccupantIDMessage),
-	}
-}
 
 func parseOccupantID(start xml.StartElement) string {
 	if start.Name.Space != nsOccupantID || start.Name.Local != "occupant-id" {
@@ -81,36 +75,6 @@ func (c *Client) occupantIDForNick(room, nick string) string {
 	return c.occupantIDs[room][nick]
 }
 
-func (c *Client) handleOccupantIDMessage(msg stanza.Message, t xmlstream.TokenReadEncoder) error {
-	tok, err := t.Token()
-	if err != nil {
-		return nil
-	}
-	start, ok := tok.(xml.StartElement)
-	if !ok {
-		return nil
-	}
-	oid := parseOccupantID(start)
-	_ = xml.NewTokenDecoder(t).Skip()
-	if oid == "" || msg.Type != stanza.GroupChatMessage {
-		return nil
-	}
-	room := msg.From.Bare().String()
-	nick := msg.From.Resourcepart()
-	if nick != "" {
-		c.trackOccupantID(room, nick, oid)
-	}
-	if msg.ID != "" {
-		c.mu.Lock()
-		if c.pendingOccupant == nil {
-			c.pendingOccupant = make(map[string]string)
-		}
-		c.pendingOccupant[msg.ID] = oid
-		c.mu.Unlock()
-	}
-	return nil
-}
-
 func (c *Client) roomOccupantBares(room string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -149,6 +113,9 @@ func (c *Client) removeOccupant(room, nick string) {
 	defer c.mu.Unlock()
 	if c.occupants != nil && c.occupants[room] != nil {
 		delete(c.occupants[room], nick)
+	}
+	if c.occupantRoles[room] != nil {
+		delete(c.occupantRoles[room], nick)
 	}
 }
 
@@ -197,37 +164,61 @@ func (c *Client) startMUCSelfPing(ctx context.Context) {
 	}()
 }
 
-func parseMUCUserItem(d *xml.Decoder, start xml.StartElement) (realJID string) {
-	// Decode nested item within x muc#user
+func parseMUCUserItem(d *xml.Decoder, start xml.StartElement) (realJID, role, affiliation string) {
 	if start.Name.Space != "http://jabber.org/protocol/muc#user" {
 		_ = d.Skip()
-		return ""
+		return "", "", ""
 	}
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return ""
+			return realJID, role, affiliation
 		}
 		switch el := tok.(type) {
 		case xml.StartElement:
 			if el.Name.Local == "item" {
 				for _, a := range el.Attr {
-					if a.Name.Local == "jid" {
+					switch a.Name.Local {
+					case "jid":
 						if j, err := jid.Parse(a.Value); err == nil {
 							realJID = j.Bare().String()
 						}
+					case "role":
+						role = a.Value
+					case "affiliation":
+						affiliation = a.Value
 					}
 				}
-				_ = d.Skip()
-			} else {
-				_ = d.Skip()
 			}
+			_ = d.Skip()
 		case xml.EndElement:
 			if el.Name.Local == start.Name.Local {
-				return realJID
+				return realJID, role, affiliation
 			}
 		}
 	}
+}
+
+// trackRole records an occupant's MUC role and affiliation.
+func (c *Client) trackRole(room, nick, role, affiliation string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.occupantRoles == nil {
+		c.occupantRoles = map[string]map[string][2]string{}
+	}
+	if c.occupantRoles[room] == nil {
+		c.occupantRoles[room] = map[string][2]string{}
+	}
+	c.occupantRoles[room][nick] = [2]string{role, affiliation}
+}
+
+// RoomRole returns your role and affiliation in a joined room.
+func (c *Client) RoomRole(room string) (role, affiliation string) {
+	nick := c.roomNick(room)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ra := c.occupantRoles[room][nick]
+	return ra[0], ra[1]
 }
 
 // roomNick returns our nick in a joined room (fallback: account localpart).
@@ -321,6 +312,9 @@ func (c *Client) RoomOccupants(roomBare string) []OccupantInfo {
 	out := make([]OccupantInfo, 0, len(nicks))
 	for n := range nicks {
 		info := OccupantInfo{Nick: n, Available: true}
+		if ra, ok := c.occupantRoles[roomBare][n]; ok {
+			info.Role, info.Affiliation = ra[0], ra[1]
+		}
 		if c.occupants != nil {
 			info.RealJID = c.occupants[roomBare][n]
 		}

@@ -26,7 +26,7 @@ Living list of XMPP extensions. Update as features land.
 | [XEP-0313](https://xmpp.org/extensions/xep-0313.html) MAM | yes | Lazy 1:1 fetch (page 50) |
 | [XEP-0363](https://xmpp.org/extensions/xep-0363.html) HTTP File Upload | yes | Disco + upload + send URL |
 | [XEP-0191](https://xmpp.org/extensions/xep-0191.html) Blocking Command | yes | Block/unblock/list |
-| [XEP-0308](https://xmpp.org/extensions/xep-0308.html) Last Message Correction | yes | Palette / `e` key |
+| [XEP-0308](https://xmpp.org/extensions/xep-0308.html) Last Message Correction | yes | `Ctrl+E` on the selected message |
 | [XEP-0333](https://xmpp.org/extensions/xep-0333.html) Displayed Markers | yes | Send/receive displayed |
 | [XEP-0245](https://xmpp.org/extensions/xep-0245.html) The /me Command | yes | `* nick action` rendering |
 
@@ -43,7 +43,7 @@ Living list of XMPP extensions. Update as features land.
 | [XEP-0092](https://xmpp.org/extensions/xep-0092.html) Software Version | yes | Respond as `nurix` |
 | [XEP-0202](https://xmpp.org/extensions/xep-0202.html) Entity Time | yes | Respond with local time |
 
-Local SQLite message store + search under `$XDG_CACHE_HOME/nurix/messages.db`. Auto-reconnect with exponential backoff after unexpected disconnect.
+Local SQLite message store + search in `$XDG_STATE_HOME/nurix/nurix.db`. Auto-reconnect with exponential backoff after unexpected disconnect.
 
 ## Phase 3 (Encryption)
 
@@ -56,7 +56,7 @@ Local SQLite message store + search under `$XDG_CACHE_HOME/nurix/messages.db`. A
 | [XEP-0374](https://xmpp.org/extensions/xep-0374.html) OX Instant Messaging | yes | 1:1 signcrypt; secondary to OMEMO |
 | [XEP-0027](https://xmpp.org/extensions/xep-0027.html) Current Jabber OpenPGP Usage | later | Legacy |
 
-OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME/nurix/ox/`. Enable with `[features] omemo = true` / `ox = true`.
+OMEMO private state: `$XDG_STATE_HOME/nurix/omemo.db`. OX keys: `$XDG_STATE_HOME/nurix/ox/`. Both follow `[paths] state`, and a store an older build left in the cache is moved there once. Enable with `[features] omemo = true` / `ox = true`.
 
 ## Phase 4 (Compliance polish)
 
@@ -95,6 +95,30 @@ OMEMO private state: `$XDG_CACHE_HOME/nurix/omemo.db`. OX keys: `$XDG_CACHE_HOME
 | [XEP-0107](https://xmpp.org/extensions/xep-0107.html) User Mood | yes | PEP publish/fetch; advertised in caps |
 
 Integration: `make test-integration` (build tag `integration`; needs Prosody + env — see `docker-compose.prosody.yml`).
+
+## NuriMat parity
+
+Phases 8–12 in the [NuriMat parity plan](https://github.com/IMetZach/NuriMeta/blob/main/plans/NuriX/nurimat-parity-plan.md).
+
+| Spec | Status | Notes |
+|------|--------|-------|
+| [XEP-0359](https://xmpp.org/extensions/xep-0359.html) Unique and Stable Stanza IDs | yes | `origin-id` on every outgoing message; a room's `stanza-id` is trusted only when `by` is the room |
+| [XEP-0461](https://xmpp.org/extensions/xep-0461.html) Message Replies | yes | `Ctrl+R`. Rooms reference the room's stanza id |
+| [XEP-0428](https://xmpp.org/extensions/xep-0428.html) Fallback Indication | yes | Reply quote sent as a fallback; stripped on receipt |
+| [XEP-0444](https://xmpp.org/extensions/xep-0444.html) Message Reactions | yes | `Ctrl+Y`. Each sender's full set replaces the last |
+| [XEP-0424](https://xmpp.org/extensions/xep-0424.html) Message Retraction | yes | `Ctrl+X` on your own message. Only the original sender's retraction is applied |
+| [XEP-0425](https://xmpp.org/extensions/xep-0425.html) Message Moderation | yes | `Ctrl+X` on someone else's message when you are a room moderator; the room's announcement is applied |
+| [XEP-0308](https://xmpp.org/extensions/xep-0308.html) Last Message Correction | yes | `Ctrl+E` corrects any of your messages. A correction from anyone but the sender is ignored |
+| [XEP-0334](https://xmpp.org/extensions/xep-0334.html) Message Processing Hints | yes | `store` on reactions and retractions so the archive keeps them |
+| [XEP-0085](https://xmpp.org/extensions/xep-0085.html) Chat States in rooms | yes | Typing line for rooms as well as direct chats |
+| [XEP-0393](https://xmpp.org/extensions/xep-0393.html) preformatted blocks | yes | Drawn as a frame like NuriMat's code blocks |
+| [XEP-0045](https://xmpp.org/extensions/xep-0045.html) MUC administration | yes | Kick (role `none`), Ban (affiliation `outcast`), instant room creation. Roles and real JIDs are read from each whole presence |
+| [XEP-0377](https://xmpp.org/extensions/xep-0377.html) Spam Reporting | yes | Report message blocks the sender with a spam report and the stanza id |
+| [XEP-0066](https://xmpp.org/extensions/xep-0066.html) Out of Band Data | yes | Sent with uploads; Download file saves the linked file into the cache |
+| [XEP-0363](https://xmpp.org/extensions/xep-0363.html) HTTP File Upload | yes | The PUT carries `Content-Length`; before, servers refused it |
+| Mutual rooms | yes | Joined rooms where the person's real JID is an occupant |
+| Favourite / low priority | local | XMPP has no room tag; kept on this machine |
+| Markdown | no | XMPP has no Markdown. XEP-0393 is the styling NuriX reads. XEP-0071 XHTML-IM is deprecated and not used |
 
 ## Later
 

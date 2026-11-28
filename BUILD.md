@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go 1.22+
+- Go 1.26+ (the `go` line in `go.mod`; `GOTOOLCHAIN=auto` fetches it)
 - A terminal that supports ANSI colors
 
 ## Build

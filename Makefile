@@ -6,6 +6,7 @@ CMD := ./cmd/nurix
 
 build:
 	go build -o bin/$(APP) $(CMD)
+	cp VERSION bin/VERSION
 
 run: build
 	./bin/$(APP)

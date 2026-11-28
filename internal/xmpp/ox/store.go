@@ -15,7 +15,6 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 
-	"gitlab.com/nurinet/nurix/internal/config"
 	"gitlab.com/nurinet/nurix/internal/storage"
 )
 
@@ -31,12 +30,15 @@ type Store struct {
 	ent *openpgp.Entity
 }
 
-// OpenStore loads or creates OX keys under XDG cache.
+// OpenStore loads or creates OX keys in the state directory.
 func OpenStore(accountJID string) (*Store, error) {
 	if err := storage.EnsureDirs(); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(config.AppCacheDir(), "ox")
+	dir, err := storage.CryptoPath("ox")
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
