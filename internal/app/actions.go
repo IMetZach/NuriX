@@ -137,6 +137,9 @@ func (m Model) markRead() (Model, tea.Cmd) {
 	}
 }
 
+// typingTimeout drops a typing notice when the person sends nothing newer.
+const typingTimeout = 30 * time.Second
+
 func (m Model) armTyping() tea.Cmd {
 	return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return typingPulse{} })
 }
@@ -202,7 +205,7 @@ func (m Model) typingText() string {
 	}
 	var names []string
 	for who, at := range m.typing[m.activeID] {
-		if time.Since(at) > 30*time.Second {
+		if time.Since(at) > typingTimeout {
 			continue
 		}
 		if m.activeRoom() {
@@ -365,4 +368,85 @@ func (m Model) pickKey(name string) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+}
+
+func (m Model) messageByID(id string) (storage.Message, bool) {
+	if id == "" {
+		return storage.Message{}, false
+	}
+	for _, msg := range m.messages {
+		if msg.ID == id {
+			return msg, true
+		}
+	}
+	return storage.Message{}, false
+}
+
+// moderator reports whether you may moderate the open room.
+func (m Model) moderator() bool {
+	role, _ := m.client.RoomRole(m.activeID)
+	return role == "moderator"
+}
+
+func (m Model) startReply() (tea.Model, tea.Cmd) {
+	msg, ok := m.selectedMessage()
+	m.overlay = overlayNone
+	if !ok || msg.Retracted {
+		m.status = "no message selected"
+		return m, nil
+	}
+	m.replyTo = msg.ID
+	m.editOf = ""
+	m.input.Placeholder = "reply"
+	return m.focusComposer()
+}
+
+func (m Model) startEdit() (tea.Model, tea.Cmd) {
+	msg, ok := m.selectedMessage()
+	m.overlay = overlayNone
+	if !ok {
+		m.status = "no message selected"
+		return m, nil
+	}
+	if !msg.Out || msg.Retracted {
+		m.status = "only your own message can be edited"
+		return m, nil
+	}
+	m.editOf = msg.ID
+	m.replyTo = ""
+	m.input.Placeholder = "edit"
+	m.input.SetValue(msg.Body)
+	m.input.CursorEnd()
+	return m.focusComposer()
+}
+
+func (m Model) openEmoji() (tea.Model, tea.Cmd) {
+	if msg, ok := m.selectedMessage(); !ok || msg.Retracted {
+		m.status = "no message selected"
+		m.overlay = overlayNone
+		return m, nil
+	}
+	labels, keys := emojiChoices("")
+	return m.openFind("react", "React", labels, keys)
+}
+
+// redactSelected retracts your own message, or moderates someone else's
+// when you moderate the room.
+func (m Model) redactSelected() (tea.Model, tea.Cmd) {
+	msg, ok := m.selectedMessage()
+	if !ok || msg.Retracted {
+		m, cmd := m.closeOverlay()
+		m.status = "no message selected"
+		return m, cmd
+	}
+	client, conv := m.client, m.activeID
+	if msg.Out {
+		return m.run("retracting", "retracted", func(ctx context.Context) error { return client.Retract(ctx, conv, msg) })
+	}
+	if m.activeRoom() && m.moderator() {
+		return m.run("moderating", "moderated", func(ctx context.Context) error { return client.Moderate(ctx, conv, msg, "") })
+	}
+	m, cmd := m.closeOverlay()
+	m.status = "only your own message can be retracted"
+	return m, cmd
 }

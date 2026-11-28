@@ -70,11 +70,12 @@ type Client struct {
 	keepalive   *time.Ticker
 	pendingBody map[string]string // msg ID -> body (for corrections)
 
-	omemoWanted bool
-	omemo       *nxomemo.Service
-	oxWanted    bool
-	oxStore     *ox.Store
-	occupants   map[string]map[string]string // room bare -> nick -> real bare JID ("" if anonymous)
+	omemoWanted   bool
+	omemo         *nxomemo.Service
+	oxWanted      bool
+	oxStore       *ox.Store
+	occupants     map[string]map[string]string    // room bare -> nick -> real bare JID ("" if anonymous)
+	occupantRoles map[string]map[string][2]string // room bare -> nick -> role, affiliation
 
 	// XEP-0421 occupant IDs
 	occupantIDs     map[string]map[string]string // room -> nick -> occupant-id
@@ -424,7 +425,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		return nil
 	}
 	nick := p.From.Resourcepart()
-	show, status, realJID, oid := "", "", "", ""
+	show, status, realJID, oid, role, affiliation := "", "", "", "", "", ""
 	d := xml.NewTokenDecoder(t)
 	for {
 		tok, err := d.Token()
@@ -447,7 +448,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 				status = strings.TrimSpace(s.Data)
 			}
 		case el.Name.Space == "http://jabber.org/protocol/muc#user" && el.Name.Local == "x":
-			realJID = parseMUCUserItem(d, el)
+			realJID, role, affiliation = parseMUCUserItem(d, el)
 		case el.Name.Space == nsOccupantID && el.Name.Local == "occupant-id":
 			oid = parseOccupantID(el)
 			_ = d.Skip()
@@ -465,6 +466,7 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		available := p.Type != stanza.UnavailablePresence
 		if available {
 			c.trackOccupant(key, nick, realJID)
+			c.trackRole(key, nick, role, affiliation)
 			if oid != "" {
 				c.trackOccupantID(key, nick, oid)
 			}
@@ -613,6 +615,7 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 		xmlstream.Token(xml.CharData(body)),
 		xml.StartElement{Name: xml.Name{Local: "body"}},
 	))
+	parts = append(parts, originID(id))
 	if !isRoom {
 		parts = append(parts, xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsReceipts, Local: "request"}}))
 		parts = append(parts, xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsMarkers, Local: "markable"}}))
@@ -634,13 +637,13 @@ func (c *Client) SendChat(ctx context.Context, convJID, body string) error {
 	return nil
 }
 
-// SendChatState sends a chat state to the active 1:1 conversation.
+// SendChatState sends an XEP-0085 chat state to a direct chat or a room.
 func (c *Client) SendChatState(ctx context.Context, convJID, state string) error {
 	c.mu.Lock()
 	session := c.session
 	_, isRoom := c.rooms[convJID]
 	c.mu.Unlock()
-	if session == nil || isRoom || state == "" {
+	if session == nil || state == "" {
 		return nil
 	}
 	to, err := jid.Parse(convJID)
@@ -648,6 +651,9 @@ func (c *Client) SendChatState(ctx context.Context, convJID, state string) error
 		return err
 	}
 	msg := stanza.Message{To: to.Bare(), Type: stanza.ChatMessage}
+	if isRoom {
+		msg.Type = stanza.GroupChatMessage
+	}
 	return session.Send(ctx, msg.Wrap(xmlstream.Wrap(nil, xml.StartElement{
 		Name: xml.Name{Space: nsChatStates, Local: state},
 	})))
@@ -678,13 +684,18 @@ func (c *Client) SendCorrection(ctx context.Context, convJID, replaceID, body st
 			Name: xml.Name{Space: nsReplace, Local: "replace"},
 			Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: replaceID}},
 		}),
+		originID(id),
 	}
 	if err := session.Send(ctx, msg.Wrap(xmlstream.MultiReader(parts...))); err != nil {
 		return err
 	}
-	c.emit(Event{Type: EventMessageUpdate, Chat: ChatMessage{
+	cm := ChatMessage{
 		ID: id, ReplaceID: replaceID, ConvJID: to.Bare().String(), Body: body, Out: true, IsMUC: isRoom, Time: time.Now(),
-	}})
+	}
+	if isRoom {
+		cm.Nick = c.roomNick(cm.ConvJID)
+	}
+	c.emit(Event{Type: EventMessageUpdate, Chat: cm})
 	return nil
 }
 

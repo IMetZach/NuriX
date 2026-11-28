@@ -13,3 +13,6 @@
 - Older messages load from the server archive when a chat with nothing stored is opened. The archive was read before, but the results were dropped.
 - Saving a bookmark keeps your other bookmarks.
 - Joining bookmarked rooms and the first requests after login no longer wait eight seconds.
+- Select a message and reply (`Ctrl+R`), edit your own (`Ctrl+E`), react (`Ctrl+Y`), or retract your own (`Ctrl+X`). A room moderator can retract someone else's message. These use XEP-0461, XEP-0308, XEP-0444, XEP-0424, and XEP-0425, so other XMPP clients see them.
+- A message shows `(edited)`, its reactions, `[retracted]`, and who has read it. A reply starts with the line it answers.
+- The typing line works in rooms too.

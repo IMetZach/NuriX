@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"mellium.im/xmlstream"
+	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/stanza"
 
@@ -389,4 +391,50 @@ func (c *Client) setRoomSubject(room, subject string) {
 	snap := c.rosterSnapshotLocked()
 	c.mu.Unlock()
 	c.emit(Event{Type: EventRoom, Roster: snap, Item: RosterItem{JID: room, IsRoom: true, Subject: subject}})
+}
+
+// outgoing builds a message to a chat: groupchat for a joined room, chat
+// otherwise. Every message carries an XEP-0359 origin id equal to its id.
+func (c *Client) outgoing(conv string) (session *xmpp.Session, msg stanza.Message, isRoom bool, err error) {
+	c.mu.Lock()
+	session = c.session
+	_, isRoom = c.rooms[conv]
+	c.mu.Unlock()
+	if session == nil {
+		return nil, msg, false, errors.New("not connected")
+	}
+	to, err := jid.Parse(conv)
+	if err != nil {
+		return nil, msg, false, err
+	}
+	typ := stanza.ChatMessage
+	if isRoom {
+		typ = stanza.GroupChatMessage
+	}
+	return session, stanza.Message{ID: randomID(), To: to.Bare(), Type: typ}, isRoom, nil
+}
+
+func originID(id string) xml.TokenReader {
+	return xmlstream.Wrap(nil, xml.StartElement{
+		Name: xml.Name{Space: nsSID, Local: "origin-id"},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "id"}, Value: id}},
+	})
+}
+
+func bodyElement(body string) xml.TokenReader {
+	return xmlstream.Wrap(xmlstream.Token(xml.CharData(body)), xml.StartElement{Name: xml.Name{Local: "body"}})
+}
+
+// storeHint asks the server to archive a message that has no body (XEP-0334).
+func storeHint() xml.TokenReader {
+	return xmlstream.Wrap(nil, xml.StartElement{Name: xml.Name{Space: nsHints, Local: "store"}})
+}
+
+// refFor is the id other clients use to point at msg: the room's stanza id in
+// a room, the message id in a direct chat (XEP-0461, XEP-0444, XEP-0424).
+func refFor(msg storage.Message) string {
+	if msg.MUC && msg.StanzaID != "" {
+		return msg.StanzaID
+	}
+	return msg.ID
 }

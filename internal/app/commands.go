@@ -27,6 +27,10 @@ func registerCommands(r *command.Registry) {
 		{ID: "reload", Title: "Reload UI", Description: "Redraw the screen at the current terminal size", Category: "App"},
 		{ID: "leave", Title: "Leave room", Description: "Leave the open room", Category: "Rooms"},
 		{ID: "invite", Title: "Invite", Description: "Invite a JID to the open room (XEP-0249)", Category: "Rooms"},
+		{ID: "redact", Title: "Redact message", Description: "Retract the selected message (XEP-0424), or moderate it (XEP-0425)", Category: "Messages"},
+		{ID: "reply", Title: "Reply", Description: "Quote the selected message (XEP-0461)", Category: "Messages"},
+		{ID: "edit", Title: "Edit", Description: "Correct the selected message (XEP-0308)", Category: "Messages"},
+		{ID: "react", Title: "React", Description: "Toggle a reaction on the selected message (XEP-0444)", Category: "Messages"},
 		{ID: "history", Title: "Fetch more history", Description: "Load earlier messages from the archive (XEP-0313)", Category: "Messages"},
 		{ID: "presence-online", Title: "Online", Description: "Set presence to available", Category: "Presence"},
 		{ID: "presence-away", Title: "Away", Description: "Set presence to away", Category: "Presence"},
@@ -87,6 +91,15 @@ func (m Model) allow(id string) bool {
 		return connected && joined
 	case "history", "search":
 		return connected && open
+	case "reply", "react":
+		msg, ok := m.selectedMessage()
+		return connected && ok && !msg.Retracted
+	case "edit":
+		msg, ok := m.selectedMessage()
+		return connected && ok && msg.Out && !msg.Retracted
+	case "redact":
+		msg, ok := m.selectedMessage()
+		return connected && ok && !msg.Retracted && (msg.Out || (joined && m.moderator()))
 	case "upload":
 		return connected && open && m.client.UploadAvailable()
 	case "url-grabber":
@@ -130,6 +143,14 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		return m.run("leaving", "left "+conv, func(ctx context.Context) error { return client.LeaveRoom(ctx, conv) })
 	case "invite":
 		return m.ask("invite", "JID to invite")
+	case "redact":
+		return m.redactSelected()
+	case "reply":
+		return m.startReply()
+	case "edit":
+		return m.startEdit()
+	case "react":
+		return m.openEmoji()
 	case "history":
 		return m.run("loading history", "history loaded", func(ctx context.Context) error { return client.Backfill(ctx, conv) })
 	case "presence-online", "presence-away", "presence-xa", "presence-dnd":
@@ -424,6 +445,15 @@ func (m Model) submitAction(value string) (tea.Model, tea.Cmd) {
 func (m Model) chooseFind(kind, id string) (tea.Model, tea.Cmd) {
 	client := m.client
 	switch kind {
+	case "react":
+		msg, ok := m.selectedMessage()
+		if !ok {
+			return m.closeOverlay()
+		}
+		conv := m.activeID
+		return m.run("reacting", m.client.StatusLine(), func(ctx context.Context) error {
+			return client.ToggleReaction(ctx, conv, msg, id)
+		})
 	case "ignore":
 		target := m.realJIDOf(id)
 		if target == "" {

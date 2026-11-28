@@ -99,10 +99,12 @@ type ChatStateEvent struct {
 
 // OccupantInfo is a MUC participant for the TUI list.
 type OccupantInfo struct {
-	Nick       string
-	OccupantID string
-	RealJID    string
-	Available  bool
+	Nick        string
+	OccupantID  string
+	RealJID     string
+	Role        string
+	Affiliation string
+	Available   bool
 }
 
 // InviteEvent is a MUC invitation.

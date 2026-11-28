@@ -5,9 +5,12 @@ package xmppclient
 
 import (
 	"encoding/xml"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gitlab.com/nurinet/nurix/internal/storage"
 )
 
 func TestIsMeAndURL(t *testing.T) {
@@ -115,5 +118,90 @@ func TestReactionAndRetractEvents(t *testing.T) {
 		<retract xmlns="urn:xmpp:message-retract:1" id="m9"/><body>fallback</body></message>`)
 	if ev.Type != EventRetract || ev.Chat.Target != "m9" {
 		t.Fatalf("retract = %+v", ev)
+	}
+}
+
+func recordingClient(t *testing.T) (*Client, *storage.DB) {
+	t.Helper()
+	db := openDB(t)
+	c := New(nil)
+	c.UseDB(db)
+	c.self.Store("me@example.com")
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	return c, db
+}
+
+func TestCorrectionFromStrangerIgnored(t *testing.T) {
+	c, db := recordingClient(t)
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="m1" from="bob@example.com/p" type="chat"><body>teh</body></message>`))
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="m2" from="eve@example.com/p" type="chat"><body>pwned</body><replace xmlns="urn:xmpp:message-correct:0" id="m1"/></message>`))
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="m3" from="bob@example.com/p" type="chat"><body>the</body><replace xmlns="urn:xmpp:message-correct:0" id="m1"/></message>`))
+	m, ok := db.Message("bob@example.com", "m1")
+	if !ok || m.Body != "the" || !m.Edited {
+		t.Fatalf("message = %+v", m)
+	}
+	if _, ok := db.Message("eve@example.com", "m1"); ok {
+		t.Fatal("stranger's correction stored as a message")
+	}
+}
+
+func TestRoomReflectionIsOutgoing(t *testing.T) {
+	c, db := recordingClient(t)
+	room := "room@muc.example"
+	c.roomMeta[room] = &roomInfo{Nick: "me"}
+	c.rooms[room] = nil
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="o1" from="room@muc.example/me" type="groupchat"><body>hi all</body>
+		<stanza-id xmlns="urn:xmpp:sid:0" id="s1" by="room@muc.example"/><stanza-id xmlns="urn:xmpp:sid:0" id="fake" by="evil@example.com"/></message>`))
+	m, ok := db.Message(room, "o1")
+	if !ok || !m.Out || m.StanzaID != "s1" || m.Sender != room+"/me" {
+		t.Fatalf("message = %+v", m)
+	}
+}
+
+func TestRoomRetractionRules(t *testing.T) {
+	c, db := recordingClient(t)
+	room := "room@muc.example"
+	c.roomMeta[room] = &roomInfo{Nick: "me"}
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="a" from="room@muc.example/ann" type="groupchat"><body>spam</body><stanza-id xmlns="urn:xmpp:sid:0" id="s1" by="room@muc.example"/></message>`))
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="b" from="room@muc.example/bob" type="groupchat"><retract xmlns="urn:xmpp:message-retract:1" id="s1"/></message>`))
+	if m, _ := db.Message(room, "s1"); m.Retracted {
+		t.Fatal("another occupant retracted ann's message")
+	}
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" id="c" from="room@muc.example" type="groupchat">
+		<retract xmlns="urn:xmpp:message-retract:1" id="s1"><moderated xmlns="urn:xmpp:message-moderate:1" by="room@muc.example/mod"/><reason>spam</reason></retract></message>`))
+	if m, _ := db.Message(room, "s1"); !m.Retracted {
+		t.Fatal("moderation from the room was ignored")
+	}
+}
+
+func TestReactionsReplaceSendersSet(t *testing.T) {
+	c, db := recordingClient(t)
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" from="bob@example.com/p" type="chat"><reactions xmlns="urn:xmpp:reactions:0" id="m1"><reaction>👍</reaction><reaction>🎉</reaction></reactions></message>`))
+	c.handleMessage(parseRaw(t, `<message xmlns="jabber:client" from="bob@example.com/p" type="chat"><reactions xmlns="urn:xmpp:reactions:0" id="m1"><reaction>🎉</reaction></reactions></message>`))
+	rs, _ := db.Reactions("bob@example.com")
+	if len(rs) != 1 || rs[0].Emoji != "🎉" || rs[0].Sender != "bob@example.com" {
+		t.Fatalf("reactions = %+v", rs)
+	}
+}
+
+func TestReplyFallbackStripped(t *testing.T) {
+	c, db := recordingClient(t)
+	quote := replyQuote("bob", "hi")
+	raw := `<message xmlns="jabber:client" id="r" from="bob@example.com/p" type="chat"><body>` + quote + `answer</body>
+		<reply xmlns="urn:xmpp:reply:0" to="me@example.com" id="m0"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="` + strconv.Itoa(len([]rune(quote))) + `"/></fallback></message>`
+	c.handleMessage(parseRaw(t, raw))
+	m, _ := db.Message("bob@example.com", "r")
+	if m.Body != "answer" || m.ReplyTo != "m0" {
+		t.Fatalf("message = %+v", m)
+	}
+}
+
+func TestRefFor(t *testing.T) {
+	if refFor(storage.Message{ID: "a", StanzaID: "s", MUC: true}) != "s" || refFor(storage.Message{ID: "a", StanzaID: "s"}) != "a" {
+		t.Fatal("refFor")
 	}
 }

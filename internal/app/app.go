@@ -129,6 +129,7 @@ type askPassword struct{}
 type reconnectTick struct{}
 type joined struct{ jid string }
 type typingPulse struct{}
+type typingExpired struct{}
 
 type pickList struct {
 	kind  string
@@ -228,11 +229,14 @@ func (m Model) connectCmd(password string) tea.Cmd {
 func (m Model) sendCmd(body string) tea.Cmd {
 	conv, client := m.activeID, m.client
 	editOf := m.editOf
+	parent, replying := m.messageByID(m.replyTo)
 	return func() tea.Msg {
 		var err error
 		switch {
 		case editOf != "":
 			err = client.SendCorrection(context.Background(), conv, editOf, body)
+		case replying:
+			err = client.SendReply(context.Background(), conv, parent, body)
 		default:
 			err = client.SendChat(context.Background(), conv, body)
 		}
@@ -259,6 +263,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m, read := m.markRead()
 		cmds = append(cmds, read, m.lazyHistory())
 		return m, tea.Batch(cmds...)
+	case typingExpired:
+		return m, nil
 	case typingPulse:
 		if !m.typingOn || m.focus != focusInput || m.activeID == "" {
 			return m, nil
@@ -329,6 +335,9 @@ func (m Model) onEvent(ev xmppclient.Event) (Model, tea.Cmd) {
 		}
 	case xmppclient.EventChatState:
 		m.noteChatState(ev.ChatState)
+		if ev.ChatState.State == "composing" {
+			cmd = tea.Tick(typingTimeout+time.Second, func(time.Time) tea.Msg { return typingExpired{} })
+		}
 	case xmppclient.EventBlocklist:
 		m.blocked = map[string]bool{}
 		for _, j := range ev.Blocked {
@@ -416,6 +425,18 @@ func (m Model) onKey(name string, key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if matchKey(name, m.cfg.Keybindings.NextRoom) {
 		return m.nextRoom()
+	}
+	if matchKey(name, m.cfg.Keybindings.Reply) {
+		return m.startReply()
+	}
+	if matchKey(name, m.cfg.Keybindings.Edit) {
+		return m.startEdit()
+	}
+	if matchKey(name, m.cfg.Keybindings.React) {
+		return m.openEmoji()
+	}
+	if matchKey(name, m.cfg.Keybindings.Redact) {
+		return m.redactSelected()
 	}
 	if id, ok := m.boundCommand(name); ok && m.allow(id) {
 		return m.runCommand(id)

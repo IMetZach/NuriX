@@ -1,3 +1,6 @@
+// Copyright (C) 2026 NuriNet contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package xmppclient
 
 import (
@@ -111,6 +114,9 @@ func (c *Client) removeOccupant(room, nick string) {
 	if c.occupants != nil && c.occupants[room] != nil {
 		delete(c.occupants[room], nick)
 	}
+	if c.occupantRoles[room] != nil {
+		delete(c.occupantRoles[room], nick)
+	}
 }
 
 func (c *Client) occupantRealJID(room, nick string) string {
@@ -158,37 +164,61 @@ func (c *Client) startMUCSelfPing(ctx context.Context) {
 	}()
 }
 
-func parseMUCUserItem(d *xml.Decoder, start xml.StartElement) (realJID string) {
-	// Decode nested item within x muc#user
+func parseMUCUserItem(d *xml.Decoder, start xml.StartElement) (realJID, role, affiliation string) {
 	if start.Name.Space != "http://jabber.org/protocol/muc#user" {
 		_ = d.Skip()
-		return ""
+		return "", "", ""
 	}
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return ""
+			return realJID, role, affiliation
 		}
 		switch el := tok.(type) {
 		case xml.StartElement:
 			if el.Name.Local == "item" {
 				for _, a := range el.Attr {
-					if a.Name.Local == "jid" {
+					switch a.Name.Local {
+					case "jid":
 						if j, err := jid.Parse(a.Value); err == nil {
 							realJID = j.Bare().String()
 						}
+					case "role":
+						role = a.Value
+					case "affiliation":
+						affiliation = a.Value
 					}
 				}
-				_ = d.Skip()
-			} else {
-				_ = d.Skip()
 			}
+			_ = d.Skip()
 		case xml.EndElement:
 			if el.Name.Local == start.Name.Local {
-				return realJID
+				return realJID, role, affiliation
 			}
 		}
 	}
+}
+
+// trackRole records an occupant's MUC role and affiliation.
+func (c *Client) trackRole(room, nick, role, affiliation string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.occupantRoles == nil {
+		c.occupantRoles = map[string]map[string][2]string{}
+	}
+	if c.occupantRoles[room] == nil {
+		c.occupantRoles[room] = map[string][2]string{}
+	}
+	c.occupantRoles[room][nick] = [2]string{role, affiliation}
+}
+
+// RoomRole returns your role and affiliation in a joined room.
+func (c *Client) RoomRole(room string) (role, affiliation string) {
+	nick := c.roomNick(room)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ra := c.occupantRoles[room][nick]
+	return ra[0], ra[1]
 }
 
 // roomNick returns our nick in a joined room (fallback: account localpart).
@@ -282,6 +312,9 @@ func (c *Client) RoomOccupants(roomBare string) []OccupantInfo {
 	out := make([]OccupantInfo, 0, len(nicks))
 	for n := range nicks {
 		info := OccupantInfo{Nick: n, Available: true}
+		if ra, ok := c.occupantRoles[roomBare][n]; ok {
+			info.Role, info.Affiliation = ra[0], ra[1]
+		}
 		if c.occupants != nil {
 			info.RealJID = c.occupants[roomBare][n]
 		}
