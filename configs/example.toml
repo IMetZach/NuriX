@@ -3,13 +3,23 @@
 [ui]
 theme = "monokai-neon"
 roster_width = 30
+member_list_width = 24
+show_room_list = true
+show_members = true
 show_avatars = false
 message_style = true
 
 [keybindings]
 command_palette = "ctrl+p"
+quick_switcher = "ctrl+k"
+toggle_room_list = "ctrl+b"
+toggle_members = "ctrl+shift+b"
 next_chat = "ctrl+n"
 help = "?"
+
+[paths]
+# empty keeps $HOME/NuriNet/NuriX
+url_grabber = ""
 
 [[accounts]]
 jid = "user@example.com"
@@ -24,4 +34,5 @@ http_upload = true
 mam = true
 carbons = true
 muc = true
+url_grabber = false
 

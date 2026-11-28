@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conv, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_body ON messages(body);
+CREATE TABLE IF NOT EXISTS url_grab (
+  conv TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL
+);
 `)
 	return err
 }
@@ -173,6 +177,35 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+// URLGrab returns an explicit on or off choice. The second result is false when the chat has none.
+func (s *Store) URLGrab(conv string) (bool, bool, error) {
+	if s == nil || s.db == nil || conv == "" {
+		return false, false, nil
+	}
+	var enabled int
+	err := s.db.QueryRow(`SELECT enabled FROM url_grab WHERE conv=?`, conv).Scan(&enabled)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return enabled != 0, true, nil
+}
+
+// SetURLGrab stores an explicit on or off choice for one chat.
+func (s *Store) SetURLGrab(conv string, enabled bool) error {
+	if s == nil || s.db == nil || conv == "" {
+		return fmt.Errorf("no message store")
+	}
+	on := 0
+	if enabled {
+		on = 1
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO url_grab(conv, enabled) VALUES(?,?)`, conv, on)
+	return err
 }
 
 // String reports a short DB identity for logs.

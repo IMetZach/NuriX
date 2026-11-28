@@ -77,13 +77,14 @@ type Model struct {
 	log      *slog.Logger
 	ctx      context.Context
 
-	width, height int
-	rosterVisible bool
-	focus         focusPane
-	status        string
-	peerState     string
-	connected     bool
-	helpOpen      bool
+	width, height  int
+	rosterVisible  bool
+	membersVisible bool
+	focus          focusPane
+	status         string
+	peerState      string
+	connected      bool
+	helpOpen       bool
 
 	roster       []xmppclient.RosterItem
 	rosterCursor int
@@ -102,6 +103,12 @@ type Model struct {
 	paletteItems  []command.Command
 	paletteCursor int
 
+	switchOpen   bool
+	switchQuery  textinput.Model
+	switchItems  []xmppclient.RosterItem
+	switchCursor int
+	recent       map[string]time.Time
+
 	prompt     promptKind
 	promptIn   textinput.Model
 	promptHint string
@@ -109,12 +116,12 @@ type Model struct {
 	pendingInv string
 	bookmarks  []xmppclient.BookmarkInfo
 
-	store             *storage.Store
-	manualDisconnect  bool
-	reconnecting      bool
-	reconnectAttempt  int
-	unread            map[string]int
-	ownPresence       string // show value for status bar
+	store            *storage.Store
+	manualDisconnect bool
+	reconnecting     bool
+	reconnectAttempt int
+	unread           map[string]int
+	ownPresence      string // show value for status bar
 }
 
 // New constructs the app model.
@@ -133,30 +140,38 @@ func New(cfg config.Config, theme ui.Theme, client *xmppclient.Client, log *slog
 	pr.CharLimit = 1024
 	pr.Width = 48
 
+	sq := textinput.New()
+	sq.Placeholder = "Jump to a chat"
+	sq.CharLimit = 200
+	sq.Width = 40
+
 	store, err := storage.Open()
 	if err != nil && log != nil {
 		log.Warn("message store", "err", err)
 	}
 
 	m := Model{
-		cfg:           cfg,
-		theme:         theme,
-		registry:      command.NewRegistry(),
-		client:        client,
-		log:           log,
-		ctx:           context.Background(),
-		rosterVisible: true,
-		focus:         focusRoster,
-		status:        "ready — Ctrl+P palette, ? help",
-		messages:      make(map[string][]storedMsg),
-		lastOutID:     make(map[string]string),
-		unread:        make(map[string]int),
-		ownPresence:   "online",
-		viewport:      viewport.New(40, 10),
-		input:         in,
-		paletteQuery:  pq,
-		promptIn:      pr,
-		store:         store,
+		cfg:            cfg,
+		theme:          theme,
+		registry:       command.NewRegistry(),
+		client:         client,
+		log:            log,
+		ctx:            context.Background(),
+		rosterVisible:  cfg.UI.ShowRoomList,
+		membersVisible: cfg.UI.ShowMembers,
+		focus:          focusRoster,
+		status:         "ready — Ctrl+P palette, ? help",
+		messages:       make(map[string][]storedMsg),
+		lastOutID:      make(map[string]string),
+		unread:         make(map[string]int),
+		ownPresence:    "online",
+		viewport:       viewport.New(40, 10),
+		input:          in,
+		paletteQuery:   pq,
+		switchQuery:    sq,
+		recent:         map[string]time.Time{},
+		promptIn:       pr,
+		store:          store,
 	}
 	m.client.SetOMEMOEnabled(cfg.Features.OMEMO)
 	m.client.SetOXEnabled(cfg.Features.OX)
@@ -169,7 +184,10 @@ func (m *Model) registerCommands() {
 	cmds := []command.Command{
 		{ID: "quit", Title: "Quit", Description: "Exit nurix", Category: "App", Aliases: []string{"exit", "q"}},
 		{ID: "help", Title: "Help", Description: "Toggle help overlay", Category: "App", Aliases: []string{"?"}},
-		{ID: "toggle-roster", Title: "Toggle Roster", Description: "Show or hide the roster pane", Category: "UI", Aliases: []string{"roster"}},
+		{ID: "toggle-roster", Title: "Toggle left sidebar", Description: "Show or hide direct messages and group chats", Category: "View", Aliases: []string{"roster", "toggle-left"}},
+		{ID: "toggle-right", Title: "Toggle right sidebar", Description: "Show or hide members", Category: "View"},
+		{ID: "jump", Title: "Jump to chat", Description: "Quick switcher", Category: "View", Aliases: []string{"switch", "switcher"}},
+		{ID: "url-grabber", Title: "Toggle URL grabber", Description: "Save links from this chat", Category: "Chat"},
 		{ID: "focus-chat", Title: "Focus Chat Input", Description: "Focus the message composer", Category: "UI"},
 		{ID: "connect", Title: "Connect", Description: "Connect to XMPP account", Category: "Account", Aliases: []string{"login"}},
 		{ID: "disconnect", Title: "Disconnect", Description: "Disconnect from XMPP", Category: "Account"},
@@ -295,6 +313,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.paletteOpen {
 			return m.updatePalette(msg)
+		}
+		if m.switchOpen {
+			return m.updateSwitch(msg)
 		}
 		if m.helpOpen {
 			if s := msg.String(); s == "?" || s == "esc" || s == "q" {
@@ -582,13 +603,21 @@ func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if key == "ctrl+p" {
-		m.paletteOpen = true
-		m.paletteQuery.SetValue("")
-		m.paletteItems = m.registry.All()
-		m.paletteCursor = 0
-		m.paletteQuery.Focus()
-		return m, textinput.Blink
+	if key == "ctrl+p" || key == m.cfg.Keybindings.CommandPalette {
+		return m.openPalette()
+	}
+	if m.switcherKey(key) {
+		return m.openSwitcher()
+	}
+	if key == m.cfg.Keybindings.ToggleRoomList || key == "ctrl+b" {
+		m.rosterVisible = !m.rosterVisible
+		m.layout()
+		return m, nil
+	}
+	if key == m.cfg.Keybindings.ToggleMembers || key == "ctrl+shift+b" {
+		m.membersVisible = !m.membersVisible
+		m.layout()
+		return m, nil
 	}
 	if key == "?" {
 		m.helpOpen = true
@@ -639,7 +668,7 @@ func (m Model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 		}
 	case "j", "down":
-		if m.focus == focusRoster && m.rosterCursor < len(m.roster)-1 {
+		if m.focus == focusRoster && m.rosterCursor < selectableCount(sidebarLines(m.roster))-1 {
 			m.rosterCursor++
 			return m, m.selectRoster()
 		}
@@ -689,10 +718,11 @@ func (m *Model) cycleFocus() {
 }
 
 func (m *Model) selectRoster() tea.Cmd {
-	if m.rosterCursor < 0 || m.rosterCursor >= len(m.roster) {
+	line, ok := chatAt(sidebarLines(m.roster), m.rosterCursor)
+	if !ok {
 		return nil
 	}
-	m.activeJID = m.roster[m.rosterCursor].JID
+	m.activeJID = line.JID
 	m.peerState = ""
 	if m.unread != nil {
 		delete(m.unread, m.activeJID)
@@ -848,9 +878,11 @@ func (m *Model) applyEvent(ev xmppclient.Event) tea.Cmd {
 				}
 				return displayName(m.roster[i]) < displayName(m.roster[j])
 			})
-			if m.activeJID == "" && len(m.roster) > 0 {
+			if m.activeJID == "" && selectableCount(sidebarLines(m.roster)) > 0 {
 				m.rosterCursor = 0
 				_ = m.selectRoster()
+			} else if m.activeJID != "" {
+				m.rosterCursor = cursorForJID(sidebarLines(m.roster), m.activeJID)
 			}
 			m.refreshOccupants()
 		}
@@ -945,6 +977,15 @@ func (m *Model) storeMessage(chat xmppclient.ChatMessage) {
 			key = chat.To
 		}
 	}
+	if m.recent == nil {
+		m.recent = map[string]time.Time{}
+	}
+	when := chat.Time
+	if when.IsZero() {
+		when = time.Now()
+	}
+	m.recent[key] = when
+	m.noteGrab(key, chat.Body)
 	sm := storedMsg{
 		ID: chat.ID, Body: chat.Body, Out: chat.Out, Nick: chat.Nick,
 		Carbon: chat.Carbon, History: chat.IsHistory, IsMe: chat.IsMe, IsURL: chat.IsURL,
@@ -1071,6 +1112,14 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		m.rosterVisible = !m.rosterVisible
 		m.layout()
 		return m, nil
+	case "toggle-right":
+		m.membersVisible = !m.membersVisible
+		m.layout()
+		return m, nil
+	case "jump":
+		return m.openSwitcher()
+	case "url-grabber":
+		return m.toggleGrab()
 	case "focus-chat":
 		m.focus = focusInput
 		m.input.Focus()
@@ -1612,7 +1661,14 @@ func (m *Model) layout() {
 			rosterW = m.width / 2
 		}
 	}
-	chatW := m.width - rosterW - 1
+	memberW := 0
+	if m.membersVisible {
+		memberW = m.cfg.UI.MemberListWidth
+		if memberW < 12 {
+			memberW = 12
+		}
+	}
+	chatW := m.width - rosterW - memberW - 1
 	if chatW < 20 {
 		chatW = 20
 	}
@@ -1633,6 +1689,10 @@ func (m Model) View() string {
 		return m.viewPrompt()
 	}
 	main := m.viewMain()
+	if m.switchOpen {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewSwitch(),
+			lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
+	}
 	if m.paletteOpen {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.viewPalette(),
 			lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(m.theme.Background))
@@ -1686,8 +1746,20 @@ func (m Model) viewMain() string {
 		lipgloss.NewStyle().Foreground(m.theme.Cyan).Render(strings.Repeat("─", max(0, m.viewport.Width))),
 		m.input.View(),
 	)
-	chatW := m.width - rosterW
+	memberW := 0
+	var memberView string
+	if m.membersVisible {
+		memberW = m.cfg.UI.MemberListWidth
+		if memberW < 12 {
+			memberW = 12
+		}
+		memberView = border.Width(memberW).Height(m.height - 2).Render(m.viewMembers(memberW - 2))
+	}
+	chatW := m.width - rosterW - memberW
 	if rosterW > 0 {
+		chatW--
+	}
+	if memberW > 0 {
 		chatW--
 	}
 	if chatW < 20 {
@@ -1699,12 +1771,15 @@ func (m Model) viewMain() string {
 			chatInner,
 		),
 	)
-	var body string
-	if m.rosterVisible {
-		body = lipgloss.JoinHorizontal(lipgloss.Top, rosterView, chatBox)
-	} else {
-		body = chatBox
+	parts := make([]string, 0, 3)
+	if rosterW > 0 {
+		parts = append(parts, rosterView)
 	}
+	parts = append(parts, chatBox)
+	if memberW > 0 {
+		parts = append(parts, memberView)
+	}
+	body := lipgloss.JoinHorizontal(lipgloss.Top, parts...)
 	conn, connColor := "offline", m.theme.RosterOffline
 	if m.connected {
 		label := m.ownPresence
@@ -1728,9 +1803,13 @@ func (m Model) viewMain() string {
 	} else if m.client.OXEnabled() {
 		crypto = " │ 🔒ox"
 	}
+	grab := ""
+	if m.grabbing(m.activeJID) {
+		grab = " │ url grabber on"
+	}
 	status := lipgloss.NewStyle().Width(m.width).Background(m.theme.StatusBG).Foreground(m.theme.StatusFG).
-		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s%s",
-			lipgloss.NewStyle().Foreground(connColor).Render(conn), m.status, shortFocus(m.focus), crypto))
+		Render(fmt.Sprintf(" NuriX │ %s │ %s │ %s%s%s",
+			lipgloss.NewStyle().Foreground(connColor).Render(conn), m.status, shortFocus(m.focus), crypto, grab))
 	return lipgloss.JoinVertical(lipgloss.Left, body, status)
 }
 
@@ -1749,84 +1828,103 @@ func shortFocus(f focusPane) string {
 
 func (m Model) viewRoster(width int) string {
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(m.theme.Cyan).Render("Roster"))
-	b.WriteString("\n")
-	if len(m.roster) == 0 {
-		b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Comment).Render("  (empty)"))
-		return b.String()
+	header := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Cyan)
+	dim := lipgloss.NewStyle().Foreground(m.theme.Comment)
+	selectable := 0
+	byJID := map[string]xmppclient.RosterItem{}
+	for _, item := range m.roster {
+		byJID[item.JID] = item
 	}
-	shownRoomHdr := false
-	for i, item := range m.roster {
-		if item.IsRoom && !shownRoomHdr {
-			b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Purple).Render("Rooms"))
+	for _, line := range sidebarLines(m.roster) {
+		switch line.Kind {
+		case sideHeader:
+			b.WriteString(header.Render(fit(line.Text, width)))
 			b.WriteString("\n")
-			shownRoomHdr = true
-		}
-		name := displayName(item)
-		if len(name) > width-5 {
-			name = name[:max(0, width-5)]
-		}
-		marker := presenceMarker(item.Presence)
-		if item.IsRoom {
-			marker = "#"
-		}
-		avatar := " "
-		if item.HasAvatar && m.cfg.UI.ShowAvatars {
-			avatar = "◉"
-		} else if item.HasAvatar {
-			avatar = "·"
-		}
-		line := fmt.Sprintf("%s%s %s", marker, avatar, name)
-		if n := m.unread[item.JID]; n > 0 {
-			line = fmt.Sprintf("%s (%d)", line, n)
-		}
-		colorKey := item.JID
-		if item.IsRoom {
-			colorKey = name
-		}
-		style := lipgloss.NewStyle().Foreground(ui.NickColor(colorKey))
-		if item.Presence == "unavailable" || item.Presence == "offline" {
-			style = lipgloss.NewStyle().Foreground(m.theme.RosterOffline)
-		}
-		if i == m.rosterCursor {
-			style = style.Bold(true).Background(m.theme.Selection).Foreground(m.theme.Foreground)
-		}
-		b.WriteString(style.Render(line))
-		b.WriteString("\n")
-	}
-	if m.activeJID != "" && m.client.IsJoinedRoom(m.activeJID) {
-		b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Purple).Render("Participants"))
-		b.WriteString("\n")
-		if len(m.occupants) == 0 {
-			b.WriteString(lipgloss.NewStyle().Foreground(m.theme.Comment).Render("  (none yet)"))
+		case sideGap:
 			b.WriteString("\n")
-		} else {
-			for _, o := range m.occupants {
-				nick := o.Nick
-				if len(nick) > width-4 {
-					nick = nick[:max(0, width-4)]
-				}
-				line := " · " + nick
-				if o.RealJID != "" {
-					short := o.RealJID
-					if at := strings.IndexByte(short, '@'); at > 0 {
-						short = short[:at]
-					}
-					remain := width - len(line) - 3
-					if remain > 3 {
-						if len(short) > remain {
-							short = short[:remain]
-						}
-						line += " (" + short + ")"
-					}
-				}
-				style := lipgloss.NewStyle().Foreground(ui.NickColor(o.Nick))
-				b.WriteString(style.Render(line))
-				b.WriteString("\n")
+		case sideDim:
+			b.WriteString(dim.Render(fit(line.Text, width)))
+			b.WriteString("\n")
+		case sideChat:
+			item := byJID[line.JID]
+			name := line.Text
+			marker := presenceMarker(item.Presence)
+			if item.IsRoom {
+				marker = "#"
 			}
+			text := marker + " " + name
+			if n := m.unread[item.JID]; n > 0 {
+				text = fmt.Sprintf("%s (%d)", text, n)
+			}
+			style := lipgloss.NewStyle().Foreground(ui.NickColor(item.JID))
+			if item.Presence == "unavailable" || item.Presence == "offline" {
+				style = lipgloss.NewStyle().Foreground(m.theme.RosterOffline)
+			}
+			if selectable == m.rosterCursor {
+				style = style.Bold(true).Background(m.theme.Selection).Foreground(m.theme.Foreground)
+			}
+			b.WriteString(style.Render(fit(text, width)))
+			b.WriteString("\n")
+			selectable++
 		}
 	}
 	return b.String()
+}
+
+func (m Model) viewMembers(width int) string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(m.theme.Cyan).Render(fit("Members", width)))
+	b.WriteString("\n")
+	dim := lipgloss.NewStyle().Foreground(m.theme.Comment)
+	if m.activeJID == "" {
+		b.WriteString(dim.Render("  —"))
+		b.WriteString("\n")
+		return b.String()
+	}
+	if !m.client.IsJoinedRoom(m.activeJID) {
+		name := m.activeJID
+		for _, item := range m.roster {
+			if item.JID == m.activeJID {
+				name = displayName(item)
+				break
+			}
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(ui.NickColor(m.activeJID)).Render(fit("  "+name, width)))
+		b.WriteString("\n")
+		return b.String()
+	}
+	if len(m.occupants) == 0 {
+		b.WriteString(dim.Render("  —"))
+		b.WriteString("\n")
+		return b.String()
+	}
+	for _, o := range m.occupants {
+		line := " · " + o.Nick
+		if o.RealJID != "" {
+			short := o.RealJID
+			if at := strings.IndexByte(short, '@'); at > 0 {
+				short = short[:at]
+			}
+			line += " (" + short + ")"
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(ui.NickColor(o.Nick)).Render(fit(line, width)))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func fit(s string, width int) string {
+	if width < 1 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width == 1 {
+		return string(r[:1])
+	}
+	return string(r[:width-1]) + "…"
 }
 
 func presenceMarker(p string) string {
@@ -1840,6 +1938,117 @@ func presenceMarker(p string) string {
 	default:
 		return "○"
 	}
+}
+
+func (m Model) openPalette() (tea.Model, tea.Cmd) {
+	m.switchOpen = false
+	m.switchQuery.Blur()
+	m.paletteOpen = true
+	m.paletteQuery.SetValue("")
+	m.paletteItems = m.registry.All()
+	m.paletteCursor = 0
+	m.paletteQuery.Focus()
+	return m, textinput.Blink
+}
+
+func (m Model) openSwitcher() (tea.Model, tea.Cmd) {
+	m.paletteOpen = false
+	m.paletteQuery.Blur()
+	m.switchOpen = true
+	m.switchCursor = 0
+	m.switchQuery.SetValue("")
+	m.switchItems = filterChats(m.roster, "", m.recent)
+	m.switchQuery.Focus()
+	return m, textinput.Blink
+}
+
+func (m Model) updateSwitch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "esc" || m.switcherKey(key) {
+		m.switchOpen = false
+		m.switchQuery.Blur()
+		return m, nil
+	}
+	switch key {
+	case "up":
+		if m.switchCursor > 0 {
+			m.switchCursor--
+		}
+		return m, nil
+	case "down":
+		if m.switchCursor < len(m.switchItems)-1 {
+			m.switchCursor++
+		}
+		return m, nil
+	case "enter":
+		if m.switchCursor < 0 || m.switchCursor >= len(m.switchItems) {
+			return m, nil
+		}
+		jid := m.switchItems[m.switchCursor].JID
+		m.switchOpen = false
+		m.switchQuery.Blur()
+		m.rosterCursor = cursorForJID(sidebarLines(m.roster), jid)
+		m.focus = focusRoster
+		return m, m.selectRoster()
+	}
+	var cmd tea.Cmd
+	m.switchQuery, cmd = m.switchQuery.Update(msg)
+	m.switchItems = filterChats(m.roster, m.switchQuery.Value(), m.recent)
+	if m.switchCursor >= len(m.switchItems) {
+		m.switchCursor = 0
+	}
+	return m, cmd
+}
+
+func (m Model) viewSwitch() string {
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).
+		Background(m.theme.PaletteBG).Padding(1, 2).Width(min(72, m.width-4))
+	lines := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(m.theme.Cyan).Render("Jump"),
+		m.switchQuery.View(),
+		"",
+	}
+	for i, item := range m.switchItems {
+		if i >= 14 {
+			break
+		}
+		label := displayName(item)
+		if item.IsRoom {
+			label = "# " + label
+		}
+		style := lipgloss.NewStyle().Foreground(m.theme.Foreground)
+		if i == m.switchCursor {
+			style = style.Foreground(m.theme.PaletteBG).Background(m.theme.PaletteSelected).Bold(true)
+		}
+		lines = append(lines, style.Render(label))
+	}
+	if len(m.switchItems) == 0 {
+		lines = append(lines, lipgloss.NewStyle().Foreground(m.theme.Comment).Render("no chats"))
+	}
+	lines = append(lines, "", lipgloss.NewStyle().Foreground(m.theme.Comment).Render("Esc closes"))
+	return box.Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) toggleGrab() (tea.Model, tea.Cmd) {
+	if m.activeJID == "" {
+		m.status = "no chat selected"
+		return m, nil
+	}
+	next := !m.grabbing(m.activeJID)
+	if m.store == nil {
+		m.status = "no message store"
+		return m, nil
+	}
+	if err := m.store.SetURLGrab(m.activeJID, next); err != nil {
+		m.status = err.Error()
+		return m, nil
+	}
+	if next {
+		m.status = "url grabber on"
+	} else {
+		m.status = "url grabber off"
+	}
+	return m, nil
 }
 
 func (m Model) viewPalette() string {
@@ -1869,23 +2078,25 @@ func (m Model) viewPalette() string {
 
 func (m Model) viewHelp() string {
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(m.theme.Cyan).Padding(1, 2).Width(min(64, m.width-4))
-	text := `NuriX Help (Phase 7)
+	text := `NuriX Help
 
-Ctrl+P     Command Palette
-?          Toggle help
-Tab        Cycle focus
-j/k ↑↓     Roster navigation
-i/Enter    Focus message input
-e          Correct last outgoing
-r          Toggle roster
-q/Ctrl+C   Quit
+Ctrl+P          Command palette
+Ctrl+K          Quick switcher
+Ctrl+B          Hide or show the left sidebar
+Ctrl+Shift+B    Hide or show members
+?               Toggle help
+Tab             Cycle focus
+j/k ↑↓          Move in direct messages and group chats
+i/Enter         Focus message input
+e               Correct last outgoing
+r               Hide or show the left sidebar
+q/Ctrl+C        Quit
 
-Presence / Mood / Invite / Fetch More History in palette
-MUC: Participants list when room focused
-Unread counts on roster for unfocused chats
+The left sidebar is Direct messages, then Group Chats.
+Members sit in the right sidebar.
+URL grabber is off until you turn it on for a chat.
 
 🔒 encrypted   🔓 plaintext   ⚠ undecryptable
-features.omemo / features.ox in config
 Password: prompt or NURIX_PASSWORD`
 	return box.Render(text)
 }
