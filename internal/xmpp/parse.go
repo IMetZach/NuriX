@@ -465,6 +465,21 @@ type stanzaTap struct {
 }
 
 func (h stanzaTap) HandleXMPP(t xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+	if start.Name.Local == "presence" {
+		inner, err := readTokens(xmlstream.Inner(t))
+		if err != nil {
+			return err
+		}
+		inner = append(inner, xml.EndElement{Name: start.Name})
+		if pp, err := parsePresenceTokens(append([]xml.Token{start.Copy()}, inner...)); err == nil {
+			h.c.handlePresence(pp)
+		}
+		replay := struct {
+			xml.TokenReader
+			xmlstream.Encoder
+		}{TokenReader: &tokenSlice{toks: inner}, Encoder: t}
+		return h.next.HandleXMPP(replay, start)
+	}
 	if start.Name.Local != "message" {
 		return h.next.HandleXMPP(t, start)
 	}
@@ -486,6 +501,59 @@ func (h stanzaTap) HandleXMPP(t xmlstream.TokenReadEncoder, start *xml.StartElem
 		xmlstream.Encoder
 	}{TokenReader: &tokenSlice{toks: inner}, Encoder: t}
 	return h.next.HandleXMPP(replay, start)
+}
+
+// parsedPresence is what NuriX reads from one <presence>.
+type parsedPresence struct {
+	P           stanza.Presence
+	Show        string
+	Status      string
+	MUC         bool
+	RealJID     string
+	Role        string
+	Affiliation string
+	OccupantID  string
+}
+
+func parsePresenceTokens(toks []xml.Token) (parsedPresence, error) {
+	d := xml.NewTokenDecoder(&tokenSlice{toks: toks})
+	tok, err := d.Token()
+	if err != nil {
+		return parsedPresence{}, err
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok || start.Name.Local != "presence" {
+		return parsedPresence{}, errors.New("not a presence")
+	}
+	p, err := stanza.NewPresence(start)
+	if err != nil {
+		return parsedPresence{}, err
+	}
+	pp := parsedPresence{P: p}
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return pp, nil
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch {
+		case el.Name.Local == "show" && isClientNS(el.Name.Space):
+			pp.Show = strings.TrimSpace(chardata(d, el))
+		case el.Name.Local == "status" && isClientNS(el.Name.Space):
+			pp.Status = strings.TrimSpace(chardata(d, el))
+		case el.Name.Space == "http://jabber.org/protocol/muc#user" && el.Name.Local == "x":
+			pp.MUC = true
+			pp.RealJID, pp.Role, pp.Affiliation = parseMUCUserItem(d, el)
+		case el.Name.Space == nsOccupantID && el.Name.Local == "occupant-id":
+			pp.OccupantID = attr(el, "id")
+			_ = d.Skip()
+		default:
+			_ = d.Skip()
+		}
+	}
 }
 
 func bareString(j jid.JID) string {

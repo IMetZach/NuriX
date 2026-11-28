@@ -112,6 +112,12 @@ Phases 8–12 in the [NuriMat parity plan](https://github.com/IMetZach/NuriMeta/
 | [XEP-0334](https://xmpp.org/extensions/xep-0334.html) Message Processing Hints | yes | `store` on reactions and retractions so the archive keeps them |
 | [XEP-0085](https://xmpp.org/extensions/xep-0085.html) Chat States in rooms | yes | Typing line for rooms as well as direct chats |
 | [XEP-0393](https://xmpp.org/extensions/xep-0393.html) preformatted blocks | yes | Drawn as a frame like NuriMat's code blocks |
+| [XEP-0045](https://xmpp.org/extensions/xep-0045.html) MUC administration | yes | Kick (role `none`), Ban (affiliation `outcast`), instant room creation. Roles and real JIDs are read from each whole presence |
+| [XEP-0377](https://xmpp.org/extensions/xep-0377.html) Spam Reporting | yes | Report message blocks the sender with a spam report and the stanza id |
+| [XEP-0066](https://xmpp.org/extensions/xep-0066.html) Out of Band Data | yes | Sent with uploads; Download file saves the linked file into the cache |
+| [XEP-0363](https://xmpp.org/extensions/xep-0363.html) HTTP File Upload | yes | The PUT carries `Content-Length`; before, servers refused it |
+| Mutual rooms | yes | Joined rooms where the person's real JID is an occupant |
+| Favourite / low priority | local | XMPP has no room tag; kept on this machine |
 | Markdown | no | XMPP has no Markdown. XEP-0393 is the styling NuriX reads. XEP-0071 XHTML-IM is deprecated and not used |
 
 ## Later

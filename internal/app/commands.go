@@ -26,7 +26,12 @@ func registerCommands(r *command.Registry) {
 		{ID: "quit", Title: "Quit", Description: "Leave nurix", Category: "App", Aliases: []string{"exit"}},
 		{ID: "reload", Title: "Reload UI", Description: "Redraw the screen at the current terminal size", Category: "App"},
 		{ID: "leave", Title: "Leave room", Description: "Leave the open room", Category: "Rooms"},
+		{ID: "forget", Title: "Forget room", Description: "Leave the open room, drop its bookmark and history", Category: "Rooms"},
 		{ID: "invite", Title: "Invite", Description: "Invite a JID to the open room (XEP-0249)", Category: "Rooms"},
+		{ID: "kick", Title: "Kick", Description: "Remove a person from the open room", Category: "Rooms"},
+		{ID: "ban", Title: "Ban", Description: "Bar a person from the open room", Category: "Rooms"},
+		{ID: "create", Title: "Create room", Description: "Create a room on your server's group chat service", Category: "Rooms"},
+		{ID: "direct", Title: "New direct message", Description: "Add a contact and start a chat", Category: "Rooms"},
 		{ID: "redact", Title: "Redact message", Description: "Retract the selected message (XEP-0424), or moderate it (XEP-0425)", Category: "Messages"},
 		{ID: "reply", Title: "Reply", Description: "Quote the selected message (XEP-0461)", Category: "Messages"},
 		{ID: "edit", Title: "Edit", Description: "Correct the selected message (XEP-0308)", Category: "Messages"},
@@ -38,6 +43,7 @@ func registerCommands(r *command.Registry) {
 		{ID: "presence-dnd", Title: "Do not disturb", Description: "Set presence to do not disturb", Category: "Presence"},
 		{ID: "status-text", Title: "Status text", Description: "Set the presence status line", Category: "Presence"},
 		{ID: "upload", Title: "Upload file", Description: "Send a local file (XEP-0363)", Category: "Messages"},
+		{ID: "download", Title: "Download file", Description: "Save the selected file into the cache", Category: "Messages"},
 		{ID: "verify", Title: "Verify user", Description: "Trust the OMEMO identity of the open contact", Category: "Encryption"},
 		{ID: "distrust", Title: "Distrust user", Description: "Distrust the OMEMO identity of the open contact", Category: "Encryption"},
 		{ID: "fingerprints", Title: "Fingerprints", Description: "Your OMEMO fingerprint and the open contact's", Category: "Encryption"},
@@ -50,7 +56,12 @@ func registerCommands(r *command.Registry) {
 		{ID: "ox-prefer", Title: "Prefer OX", Description: "Use OX instead of OMEMO with the open contact", Category: "Encryption"},
 		{ID: "ignore", Title: "Ignore user", Description: "Block a person (XEP-0191)", Category: "Messages"},
 		{ID: "unignore", Title: "Unignore", Description: "Unblock a person", Category: "Messages"},
+		{ID: "favourite", Title: "Favourite", Description: "Sort this chat to the top of its band", Category: "Rooms"},
+		{ID: "low-priority", Title: "Low priority", Description: "Sort this chat to the bottom of its band", Category: "Rooms"},
+		{ID: "clear-tag", Title: "Clear tag", Description: "Remove favourite and low priority", Category: "Rooms"},
 		{ID: "search", Title: "Search", Description: "Search the open chat", Category: "Messages"},
+		{ID: "mutual", Title: "Mutual rooms", Description: "Rooms you share with a person", Category: "Rooms"},
+		{ID: "report", Title: "Report message", Description: "Report the sender of the selected message as spam (XEP-0377)", Category: "Messages"},
 		{ID: "about", Title: "About", Description: "Name, version, source, and license", Category: "App"},
 		{ID: "url-grabber", Title: "Toggle URL grabber", Description: "Save links from this chat", Category: "Rooms"},
 		{ID: "disconnect", Title: "Disconnect", Description: "Close the XMPP session", Category: "Account"},
@@ -87,8 +98,28 @@ func (m Model) allow(id string) bool {
 	case "join", "presence-online", "presence-away", "presence-xa", "presence-dnd", "status-text",
 		"set-mood", "clear-mood", "list-bookmarks", "list-adhoc", "run-adhoc", "disconnect":
 		return connected
-	case "leave", "invite", "set-subject", "bookmark-room", "remove-bookmark":
+	case "leave", "invite", "set-subject", "bookmark-room", "remove-bookmark", "forget":
 		return connected && joined
+	case "kick":
+		role, _ := m.client.RoomRole(m.activeID)
+		return connected && joined && role == "moderator"
+	case "ban":
+		_, aff := m.client.RoomRole(m.activeID)
+		return connected && joined && (aff == "admin" || aff == "owner")
+	case "create":
+		return connected && m.client.MUCService() != ""
+	case "direct":
+		return connected
+	case "download":
+		msg, ok := m.selectedMessage()
+		return connected && ok && msg.URL != "" && !msg.Retracted
+	case "favourite", "low-priority", "clear-tag":
+		return open
+	case "mutual":
+		return connected && open
+	case "report":
+		msg, ok := m.selectedMessage()
+		return connected && ok && !msg.Out
 	case "history", "search":
 		return connected && open
 	case "reply", "react":
@@ -104,7 +135,9 @@ func (m Model) allow(id string) bool {
 		return connected && open && m.client.UploadAvailable()
 	case "url-grabber":
 		return open
-	case "verify", "distrust", "devices", "omemo-require":
+	case "verify":
+		return connected && omemo && open
+	case "distrust", "devices", "omemo-require":
 		return connected && omemo && direct
 	case "fingerprints", "omemo-regenerate":
 		return connected && omemo
@@ -145,6 +178,44 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 		return m.ask("invite", "JID to invite")
 	case "redact":
 		return m.redactSelected()
+	case "forget":
+		return m.run("forgetting", "forgot "+conv, func(ctx context.Context) error { return client.ForgetRoom(ctx, conv) })
+	case "kick":
+		return m.openMembers("kick", "Kick")
+	case "ban":
+		return m.openMembers("ban", "Ban")
+	case "create":
+		return m.ask("create", "Room name or room@service")
+	case "direct":
+		return m.ask("direct", "JID (user@server)")
+	case "download":
+		msg, _ := m.selectedMessage()
+		m, cmd := m.closeOverlay()
+		m.status = "downloading"
+		return m, tea.Batch(cmd, func() tea.Msg {
+			path, err := client.Download(context.Background(), msg)
+			if err != nil {
+				return xmppEvent{Type: xmppclient.EventError, Err: err, Message: err.Error()}
+			}
+			return xmppEvent{Type: xmppclient.EventStatus, Message: path}
+		})
+	case "favourite", "low-priority", "clear-tag":
+		tag := map[string]string{"favourite": tagFavourite, "low-priority": tagLow, "clear-tag": ""}[id]
+		m, cmd := m.closeOverlay()
+		if db := client.DB(); db != nil {
+			if err := db.SetTag(conv, tag); err != nil {
+				m.status = err.Error()
+			}
+		}
+		m.reload()
+		return m, cmd
+	case "mutual":
+		if m.activeRoom() {
+			return m.openMembers("mutual", "Mutual rooms")
+		}
+		return m.chooseFind("mutual", conv)
+	case "report":
+		return m.ask("report", "Reason")
 	case "reply":
 		return m.startReply()
 	case "edit":
@@ -171,6 +242,9 @@ func (m Model) runCommand(id string) (tea.Model, tea.Cmd) {
 	case "upload":
 		return m.ask("upload", "File path")
 	case "verify", "distrust":
+		if id == "verify" && m.activeRoom() {
+			return m.openMembers("verify", "Verify")
+		}
 		trusted := id == "verify"
 		ok := "verified " + conv
 		if !trusted {
@@ -421,6 +495,42 @@ func (m Model) submitAction(value string) (tea.Model, tea.Cmd) {
 		return m.openPick(pickList{kind: "search", title: "Search", items: items, ids: ids}), cmd
 	case "set-subject":
 		return m.run("setting subject", "subject set", func(ctx context.Context) error { return client.SetRoomSubject(ctx, conv, value) })
+	case "create":
+		m, cmd := m.closeOverlay()
+		m.status = "creating"
+		return m, tea.Batch(cmd, func() tea.Msg {
+			room, err := client.CreateRoom(context.Background(), value)
+			if err != nil {
+				return xmppEvent{Type: xmppclient.EventError, Err: err, Message: err.Error()}
+			}
+			return joined{jid: room}
+		})
+	case "direct":
+		m, cmd := m.closeOverlay()
+		m.status = "opening"
+		return m, tea.Batch(cmd, func() tea.Msg {
+			bare, err := client.AddContact(context.Background(), value)
+			if err != nil {
+				return xmppEvent{Type: xmppclient.EventError, Err: err, Message: err.Error()}
+			}
+			return joined{jid: bare}
+		})
+	case "report":
+		msg, ok := m.selectedMessage()
+		if !ok {
+			return m.closeOverlay()
+		}
+		who, by := msg.Sender, ""
+		if msg.MUC {
+			by = conv
+			if real := m.realJIDOf(msg.Sender); real != "" {
+				who = real
+			}
+		} else {
+			by = client.Self()
+		}
+		stanzaID := msg.StanzaID
+		return m.run("reporting", "report sent", func(ctx context.Context) error { return client.Report(ctx, who, stanzaID, by, value) })
 	case "set-mood":
 		mood, text := value, ""
 		if i := strings.IndexAny(value, " \t"); i > 0 {
@@ -454,6 +564,39 @@ func (m Model) chooseFind(kind, id string) (tea.Model, tea.Cmd) {
 		return m.run("reacting", m.client.StatusLine(), func(ctx context.Context) error {
 			return client.ToggleReaction(ctx, conv, msg, id)
 		})
+	case "kick":
+		nick := id[strings.LastIndexByte(id, '/')+1:]
+		room := m.activeID
+		return m.run("kicking", "kicked "+nick, func(ctx context.Context) error { return client.Kick(ctx, room, nick, "") })
+	case "ban":
+		target, room := m.realJIDOf(id), m.activeID
+		return m.run("banning", "banned "+target, func(ctx context.Context) error { return client.Ban(ctx, room, target, "") })
+	case "verify":
+		target := m.realJIDOf(id)
+		if target == "" {
+			m, cmd := m.closeOverlay()
+			m.status = "this room hides that person's JID"
+			return m, cmd
+		}
+		return m.run("updating trust", "verified "+target, func(ctx context.Context) error { return client.OMEMOSetTrust(ctx, target, 0, true) })
+	case "mutual":
+		target := m.realJIDOf(id)
+		m, cmd := m.closeOverlay()
+		if target == "" {
+			m.status = "this room hides that person's JID"
+			return m, cmd
+		}
+		var items, ids []string
+		for _, room := range client.SharedRooms(target) {
+			label := localpart(room)
+			for _, c := range m.chats {
+				if c.JID == room {
+					label = chatLabel(c)
+				}
+			}
+			items, ids = append(items, label), append(ids, room)
+		}
+		return m.openPick(pickList{kind: "mutual", title: "Mutual rooms", items: items, ids: ids}), cmd
 	case "ignore":
 		target := m.realJIDOf(id)
 		if target == "" {
@@ -484,6 +627,11 @@ func (m Model) choosePick(kind, id string) (tea.Model, tea.Cmd) {
 		m, cmd := m.closeOverlay()
 		m.status = "joining"
 		return m, tea.Batch(cmd, m.joinCmd(id))
+	case "mutual":
+		m, cmd := m.closeOverlay()
+		m.activeID = id
+		m.reload()
+		return m, cmd
 	case "adhoc":
 		domain := domainOf(client.Self())
 		m, cmd := m.closeOverlay()

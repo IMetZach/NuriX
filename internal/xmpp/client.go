@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +66,7 @@ type Client struct {
 
 	mucClient   *muc.Client
 	uploadJID   jid.JID
+	mucService  jid.JID
 	keepalive   *time.Ticker
 	pendingBody map[string]string // msg ID -> body (for corrections)
 
@@ -220,8 +220,6 @@ func (c *Client) Connect(parent context.Context, accountJID, password, resource 
 					c.emit(Event{Type: EventBlocklist, Blocked: nil})
 				},
 			}),
-			mux.PresenceFunc(stanza.AvailablePresence, xml.Name{}, c.handlePresence),
-			mux.PresenceFunc(stanza.UnavailablePresence, xml.Name{}, c.handlePresence),
 			roster.Handle(roster.Handler{Push: c.handleRosterPush}),
 		}, c.featureMuxOpts()...)...,
 	)
@@ -331,7 +329,19 @@ func (c *Client) discoverUpload(ctx context.Context) {
 	for _, item := range found {
 		info, err := disco.GetInfo(discoCtx, "", item, session)
 		if err != nil {
+			if discoCtx.Err() != nil {
+				break
+			}
 			continue
+		}
+		for _, id := range info.Identity {
+			if id.Category == "conference" && id.Type == "text" {
+				c.mu.Lock()
+				if c.mucService.Equal(jid.JID{}) {
+					c.mucService = item
+				}
+				c.mu.Unlock()
+			}
 		}
 		for _, f := range info.Features {
 			if f.Var == upload.NS {
@@ -339,11 +349,7 @@ func (c *Client) discoverUpload(ctx context.Context) {
 				c.uploadJID = item
 				c.mu.Unlock()
 				c.emit(Event{Type: EventStatus, Message: "upload service: " + item.String()})
-				return
 			}
-		}
-		if discoCtx.Err() != nil {
-			break
 		}
 	}
 }
@@ -419,74 +425,47 @@ func (c *Client) handleInvite(inv muc.Invitation) {
 	})
 }
 
-func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder) error {
+// handlePresence applies one whole <presence>: room occupants, roles, and
+// real JIDs, or a contact's availability.
+func (c *Client) handlePresence(pp parsedPresence) {
+	p := pp.P
+	if p.Type != stanza.AvailablePresence && p.Type != stanza.UnavailablePresence {
+		return
+	}
 	key := bareString(p.From)
 	if key == "" || key == c.selfBare() {
-		return nil
+		return
 	}
 	nick := p.From.Resourcepart()
-	show, status, realJID, oid, role, affiliation := "", "", "", "", "", ""
-	d := xml.NewTokenDecoder(t)
-	for {
-		tok, err := d.Token()
-		if err != nil {
-			break
-		}
-		el, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		switch {
-		case el.Name.Local == "show" || el.Name.Local == "status":
-			var s struct {
-				Data string `xml:",chardata"`
-			}
-			_ = d.DecodeElement(&s, &el)
-			if el.Name.Local == "show" {
-				show = strings.TrimSpace(s.Data)
-			} else {
-				status = strings.TrimSpace(s.Data)
-			}
-		case el.Name.Space == "http://jabber.org/protocol/muc#user" && el.Name.Local == "x":
-			realJID, role, affiliation = parseMUCUserItem(d, el)
-		case el.Name.Space == nsOccupantID && el.Name.Local == "occupant-id":
-			oid = parseOccupantID(el)
-			_ = d.Skip()
-		default:
-			_ = d.Skip()
-		}
-	}
-
+	show, status := pp.Show, pp.Status
 	c.mu.Lock()
 	_, isRoom := c.rooms[key]
 	c.mu.Unlock()
-
-	// Occupant presence in a joined room: track participants, do not mutate contact roster.
-	if isRoom && nick != "" {
-		available := p.Type != stanza.UnavailablePresence
-		if available {
-			c.trackOccupant(key, nick, realJID)
-			c.trackRole(key, nick, role, affiliation)
-			if oid != "" {
-				c.trackOccupantID(key, nick, oid)
+	if pp.MUC {
+		isRoom = true
+	}
+	if isRoom {
+		if nick == "" {
+			return
+		}
+		if p.Type != stanza.UnavailablePresence {
+			c.trackOccupant(key, nick, pp.RealJID)
+			c.trackRole(key, nick, pp.Role, pp.Affiliation)
+			if pp.OccupantID != "" {
+				c.trackOccupantID(key, nick, pp.OccupantID)
 			}
 		} else {
 			c.removeOccupant(key, nick)
 			c.trackOccupantID(key, nick, "")
 		}
-		occupants := c.RoomOccupants(key)
-		c.emit(Event{Type: EventOccupants, Message: key, Occupants: occupants})
-		return nil
+		c.emit(Event{Type: EventOccupants, Message: key, Occupants: c.RoomOccupants(key)})
+		return
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	item, ok := c.roster[key]
 	if !ok {
-		if isRoom {
-			c.emit(Event{Type: EventPresence, Item: RosterItem{JID: key, IsRoom: true, Presence: "available"}, Roster: c.rosterSnapshotLocked()})
-			return nil
-		}
 		item = &RosterItem{JID: key, Name: key, Presence: "available"}
 		c.roster[key] = item
 	}
@@ -503,7 +482,6 @@ func (c *Client) handlePresence(p stanza.Presence, t xmlstream.TokenReadEncoder)
 		item.Status = status
 	}
 	c.emit(Event{Type: EventPresence, Item: *item, Roster: c.rosterSnapshotLocked()})
-	return nil
 }
 
 func (c *Client) rosterSnapshotLocked() []RosterItem {
@@ -843,6 +821,12 @@ func (c *Client) UploadFile(ctx context.Context, convJID, path string) error {
 	if err != nil {
 		return err
 	}
+	// A file body would be sent chunked; upload services need the length
+	// they issued the slot for.
+	req.ContentLength = st.Size()
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -858,7 +842,32 @@ func (c *Client) UploadFile(ctx context.Context, convJID, path string) error {
 	if url == "" {
 		return fmt.Errorf("upload succeeded but no get URL")
 	}
-	return c.SendChat(ctx, convJID, url)
+	if c.wouldEncrypt(convJID) {
+		return c.SendChat(ctx, convJID, url)
+	}
+	return c.sendFileLink(ctx, convJID, url)
+}
+
+// sendFileLink sends an uploaded file's URL as the body and as an XEP-0066
+// out-of-band link, so clients can show the file inline.
+func (c *Client) sendFileLink(ctx context.Context, conv, url string) error {
+	session, msg, isRoom, err := c.outgoing(conv)
+	if err != nil {
+		return err
+	}
+	oob := xmlstream.Wrap(
+		xmlstream.Wrap(xmlstream.Token(xml.CharData(url)), xml.StartElement{Name: xml.Name{Local: "url"}}),
+		xml.StartElement{Name: xml.Name{Space: nsOOB, Local: "x"}},
+	)
+	if err := session.Send(ctx, msg.Wrap(xmlstream.MultiReader(bodyElement(url), oob, originID(msg.ID)))); err != nil {
+		return err
+	}
+	cm := ChatMessage{ID: msg.ID, ConvJID: conv, From: c.selfBare(), To: conv, Body: url, URL: url, IsURL: true, Out: true, IsMUC: isRoom, Time: time.Now()}
+	if isRoom {
+		cm.Nick = c.roomNick(conv)
+	}
+	c.emit(Event{Type: EventMessage, Chat: cm})
+	return nil
 }
 
 // Block adds a JID to the blocklist.

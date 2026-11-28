@@ -109,3 +109,32 @@ func TestEmojiChoicesFilter(t *testing.T) {
 		t.Fatalf("choices = %v %v", labels, keys)
 	}
 }
+
+func TestFavouriteSortsFirst(t *testing.T) {
+	m, db := modelWithChat(t, []storage.Message{
+		{Conv: "bob@example.com", ID: "1", Sender: "bob@example.com", Body: "a", Timestamp: 10},
+		{Conv: "ann@example.com", ID: "2", Sender: "ann@example.com", Body: "b", Timestamp: 20},
+	})
+	if m.flat()[0].JID != "ann@example.com" {
+		t.Fatalf("recency first = %+v", m.flat())
+	}
+	_ = db.SetTag("bob@example.com", tagFavourite)
+	m.reload()
+	if m.flat()[0].JID != "bob@example.com" {
+		t.Fatalf("favourite first = %+v", m.flat())
+	}
+}
+
+func TestRoomOnlyCommandsHiddenInDirectChat(t *testing.T) {
+	m, _ := modelWithChat(t, []storage.Message{{Conv: "bob@example.com", ID: "1", Sender: "bob@example.com", Body: "a", Timestamp: 1}})
+	for _, id := range []string{"kick", "ban", "forget", "invite", "leave", "create", "edit", "download"} {
+		if m.allow(id) {
+			t.Fatalf("%s allowed in an offline direct chat", id)
+		}
+	}
+	for _, id := range []string{"about", "favourite", "url-grabber", "toggle-left"} {
+		if !m.allow(id) {
+			t.Fatalf("%s hidden", id)
+		}
+	}
+}

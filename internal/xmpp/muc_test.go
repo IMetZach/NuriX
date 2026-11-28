@@ -2,8 +2,10 @@ package xmppclient
 
 import (
 	"encoding/xml"
+	"strings"
 	"testing"
 
+	"mellium.im/xmpp/jid"
 	"mellium.im/xmpp/muc"
 )
 
@@ -132,5 +134,76 @@ func TestLooksLikeOccupantID(t *testing.T) {
 	}
 	if !looksLikeOccupantID("e0f4a1b2c3d4e5f60718293a4b5c6d7e8f901234") {
 		t.Fatal("hex oid")
+	}
+}
+
+func presence(t *testing.T, raw string) parsedPresence {
+	t.Helper()
+	toks, err := readTokens(xml.NewDecoder(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pp, err := parsePresenceTokens(toks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pp
+}
+
+func TestOccupantPresenceTracksRoleAndRealJID(t *testing.T) {
+	c := New(nil)
+	room := "room@muc.example"
+	c.roomMeta[room] = &roomInfo{Nick: "me"}
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	c.handlePresence(presence(t, `<presence xmlns="jabber:client" from="room@muc.example/me"><x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="owner" role="moderator" jid="me@example.com/x"/><status code="110"/></x></presence>`))
+	c.handlePresence(presence(t, `<presence xmlns="jabber:client" from="room@muc.example/ann"><x xmlns="http://jabber.org/protocol/muc#user"><item affiliation="none" role="participant" jid="ann@example.com/y"/></x><occupant-id xmlns="urn:xmpp:occupant-id:0" id="occ-ann"/></presence>`))
+	if role, aff := c.RoomRole(room); role != "moderator" || aff != "owner" {
+		t.Fatalf("own role = %q %q", role, aff)
+	}
+	if got := c.SharedRooms("ann@example.com"); len(got) != 0 {
+		t.Fatalf("shared before joined = %v", got)
+	}
+	c.rooms[room] = nil
+	if got := c.SharedRooms("ann@example.com"); len(got) != 1 || got[0] != room {
+		t.Fatalf("shared = %v", got)
+	}
+	if c.roster[room] != nil {
+		t.Fatal("a room occupant became a roster contact")
+	}
+	c.handlePresence(presence(t, `<presence xmlns="jabber:client" type="unavailable" from="room@muc.example/ann"><x xmlns="http://jabber.org/protocol/muc#user"><item role="none"/></x></presence>`))
+	for _, o := range c.RoomOccupants(room) {
+		if o.Nick == "ann" {
+			t.Fatal("ann still listed after leaving")
+		}
+	}
+}
+
+func TestContactPresenceKeepsShow(t *testing.T) {
+	c := New(nil)
+	c.roster["ann@example.com"] = &RosterItem{JID: "ann@example.com"}
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	c.handlePresence(presence(t, `<presence xmlns="jabber:client" from="ann@example.com/p"><show>away</show><status>lunch</status><c xmlns="http://jabber.org/protocol/caps" hash="sha-1" node="n" ver="v"/></presence>`))
+	if it := c.roster["ann@example.com"]; it.Presence != "away" || it.Status != "lunch" {
+		t.Fatalf("roster = %+v", it)
+	}
+}
+
+func TestRoomJIDFor(t *testing.T) {
+	c := New(nil)
+	if _, err := c.RoomJIDFor("Planning"); err == nil {
+		t.Fatal("expected an error without a MUC service")
+	}
+	c.mucService = jid.MustParse("conference.example.com")
+	if got, _ := c.RoomJIDFor("Team Planning!"); got != "team-planning@conference.example.com" {
+		t.Fatalf("room = %q", got)
+	}
+	if got, _ := c.RoomJIDFor("x@muc.other"); got != "x@muc.other" {
+		t.Fatalf("explicit = %q", got)
 	}
 }

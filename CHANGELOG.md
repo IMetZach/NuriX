@@ -16,3 +16,6 @@
 - Select a message and reply (`Ctrl+R`), edit your own (`Ctrl+E`), react (`Ctrl+Y`), or retract your own (`Ctrl+X`). A room moderator can retract someone else's message. These use XEP-0461, XEP-0308, XEP-0444, XEP-0424, and XEP-0425, so other XMPP clients see them.
 - A message shows `(edited)`, its reactions, `[retracted]`, and who has read it. A reply starts with the line it answers.
 - The typing line works in rooms too.
+- The palette has NuriMat's room and people commands: Forget room, Kick, Ban, Create room, New direct message, Download file, Favourite, Low priority, Clear tag, Mutual rooms, and Report message. Kick and Ban appear only when your room role allows them.
+- Uploading a file works. The upload was refused before because it had no length.
+- Room members' roles and JIDs are read correctly, so encryption in rooms and moderation see them. A contact's away status is no longer reset to available.
