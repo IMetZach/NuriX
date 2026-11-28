@@ -4,8 +4,9 @@
 
 - **Binary:** `nurix` (display: NuriX)
 - **Module:** `gitlab.com/nurinet/nurix`
-- **Suite:** NuriNet — separate repos under https://gitlab.com/nurinet
-- **Scope now:** Phase 7 complete (presence, MAM RSM, invites, unread, PEP mood)
+- **Suite:** NuriNet — https://github.com/IMetZach/NuriNet
+- **Plan:** [plans/NuriX](https://github.com/IMetZach/NuriMeta/tree/main/plans/NuriX) in NuriMeta. This repository keeps a pointer at `xmpp-tui-client-plan.md`.
+- **Scope now:** Phases 0–7 are in the client. `cmd/nurix` starts the terminal UI.
 
 ## Conventions
 
@@ -37,7 +38,7 @@ Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, 
 
 ## Shared libraries
 
-Keep reusable helpers in `internal/` for now. Later extract to `gitlab.com/nurinet/nuri` and consume via Git submodule — do not extract in Phase 0.
+Keep reusable helpers in `internal/` until a package moves to [LibNuri](https://github.com/IMetZach/LibNuri). Do not extract a package while adding a feature.
 
 ## Naming
 

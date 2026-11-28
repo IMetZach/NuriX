@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/knadh/koanf/parsers/toml"
 	"github.com/knadh/koanf/providers/file"
@@ -106,20 +107,31 @@ func SharedConfigDir() string { return filepath.Join(XDGConfigHome(), "nuri") }
 func AppStateDir() string     { return filepath.Join(XDGStateHome(), "nurix") }
 func AppCacheDir() string     { return filepath.Join(XDGCacheHome(), "nurix") }
 
-// Load reads config from XDG paths. Missing file yields defaults.
+// Load reads ~/.config/nurix/config.toml. A missing file yields defaults.
 func Load() (Config, error) {
+	return LoadFile("")
+}
+
+// LoadFile reads path. An empty path is ~/.config/nurix/config.toml.
+// A missing file yields defaults. The directory of path is the app config
+// directory, so themes beside that file are found.
+func LoadFile(path string) (Config, error) {
 	cfg := Default()
 	cfg.ConfigDir = AppConfigDir()
 	cfg.SharedDir = SharedConfigDir()
+	if strings.TrimSpace(path) == "" {
+		path = filepath.Join(cfg.ConfigDir, "config.toml")
+	} else {
+		cfg.ConfigDir = filepath.Dir(path)
+	}
 
 	k := koanf.New(".")
-	path := filepath.Join(cfg.ConfigDir, "config.toml")
 	if _, err := os.Stat(path); err == nil {
 		if err := k.Load(file.Provider(path), toml.Parser()); err != nil {
 			return cfg, fmt.Errorf("load config %s: %w", path, err)
 		}
 		if err := k.Unmarshal("", &cfg); err != nil {
-			return cfg, fmt.Errorf("unmarshal config: %w", err)
+			return cfg, fmt.Errorf("unmarshal config %s: %w", path, err)
 		}
 	}
 
@@ -132,7 +144,12 @@ func Load() (Config, error) {
 	if cfg.Keybindings.CommandPalette == "" {
 		cfg.Keybindings.CommandPalette = "ctrl+p"
 	}
-	cfg.ConfigDir = AppConfigDir()
+	if strings.TrimSpace(path) != "" && cfg.ConfigDir == "" {
+		cfg.ConfigDir = filepath.Dir(path)
+	}
+	if cfg.ConfigDir == "" {
+		cfg.ConfigDir = AppConfigDir()
+	}
 	cfg.SharedDir = SharedConfigDir()
 	return cfg, nil
 }
