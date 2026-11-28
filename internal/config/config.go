@@ -17,21 +17,32 @@ type Config struct {
 	Keybindings Keybindings `koanf:"keybindings"`
 	Accounts    []Account   `koanf:"accounts"`
 	Features    Features    `koanf:"features"`
+	Paths       Paths       `koanf:"paths"`
 	ConfigDir   string      `koanf:"-"`
 	SharedDir   string      `koanf:"-"`
 }
 
 type UIConfig struct {
-	Theme        string `koanf:"theme"`
-	RosterWidth  int    `koanf:"roster_width"`
-	ShowAvatars  bool   `koanf:"show_avatars"`
-	MessageStyle bool   `koanf:"message_style"`
+	Theme           string `koanf:"theme"`
+	RosterWidth     int    `koanf:"roster_width"`
+	MemberListWidth int    `koanf:"member_list_width"`
+	ShowRoomList    bool   `koanf:"show_room_list"`
+	ShowMembers     bool   `koanf:"show_members"`
+	ShowAvatars     bool   `koanf:"show_avatars"`
+	MessageStyle    bool   `koanf:"message_style"`
 }
 
 type Keybindings struct {
 	CommandPalette string `koanf:"command_palette"`
+	QuickSwitcher  string `koanf:"quick_switcher"`
+	ToggleRoomList string `koanf:"toggle_room_list"`
+	ToggleMembers  string `koanf:"toggle_members"`
 	NextChat       string `koanf:"next_chat"`
 	Help           string `koanf:"help"`
+}
+
+type Paths struct {
+	URLGrabber string `koanf:"url_grabber"`
 }
 
 type Account struct {
@@ -45,19 +56,26 @@ type Features struct {
 	OX         bool `koanf:"ox"`
 	HTTPUpload bool `koanf:"http_upload"`
 	MAM        bool `koanf:"mam"`
+	URLGrabber bool `koanf:"url_grabber"`
 }
 
 // Default returns a Config with Phase 0 defaults.
 func Default() Config {
 	return Config{
 		UI: UIConfig{
-			Theme:        "monokai-neon",
-			RosterWidth:  30,
-			ShowAvatars:  false,
-			MessageStyle: true,
+			Theme:           "monokai-neon",
+			RosterWidth:     30,
+			MemberListWidth: 24,
+			ShowRoomList:    true,
+			ShowMembers:     true,
+			ShowAvatars:     false,
+			MessageStyle:    true,
 		},
 		Keybindings: Keybindings{
 			CommandPalette: "ctrl+p",
+			QuickSwitcher:  "ctrl+k",
+			ToggleRoomList: "ctrl+b",
+			ToggleMembers:  "ctrl+shift+b",
 			NextChat:       "ctrl+n",
 			Help:           "?",
 		},
@@ -134,6 +152,12 @@ func LoadFile(path string) (Config, error) {
 			return cfg, fmt.Errorf("unmarshal config %s: %w", path, err)
 		}
 	}
+	if !k.Exists("ui.show_room_list") {
+		cfg.UI.ShowRoomList = true
+	}
+	if !k.Exists("ui.show_members") {
+		cfg.UI.ShowMembers = true
+	}
 
 	if cfg.UI.Theme == "" {
 		cfg.UI.Theme = "monokai-neon"
@@ -141,8 +165,20 @@ func LoadFile(path string) (Config, error) {
 	if cfg.UI.RosterWidth <= 0 {
 		cfg.UI.RosterWidth = 30
 	}
+	if cfg.UI.MemberListWidth <= 0 {
+		cfg.UI.MemberListWidth = 24
+	}
 	if cfg.Keybindings.CommandPalette == "" {
 		cfg.Keybindings.CommandPalette = "ctrl+p"
+	}
+	if cfg.Keybindings.QuickSwitcher == "" {
+		cfg.Keybindings.QuickSwitcher = "ctrl+k"
+	}
+	if cfg.Keybindings.ToggleRoomList == "" {
+		cfg.Keybindings.ToggleRoomList = "ctrl+b"
+	}
+	if cfg.Keybindings.ToggleMembers == "" {
+		cfg.Keybindings.ToggleMembers = "ctrl+shift+b"
 	}
 	if strings.TrimSpace(path) != "" && cfg.ConfigDir == "" {
 		cfg.ConfigDir = filepath.Dir(path)

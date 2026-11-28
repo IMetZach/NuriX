@@ -18,7 +18,9 @@ Older messages are there when you ask for them. Search looks through what this c
 
 One-to-one chats, and rooms where people are not anonymous, can be encrypted on this device. OpenPGP is a second choice for one-to-one conversations. The app can tell you a call is happening. It does not join the call.
 
-Press `Ctrl+P` for the command palette. Every action lives there.
+Press `Ctrl+P` for the command palette. `Ctrl+K` jumps to a chat. `Ctrl+B` hides the list of people and rooms. `Ctrl+Shift+B` hides the member list. Direct messages sit above group chats.
+
+Links in a chat stay on the screen until you turn the URL grabber on for that chat. The links are then saved, one file per chat, under `~/NuriNet/NuriX`. It stays off until you ask.
 
 The protocol list, for anyone who wants the XEP names, is [docs/xeps.md](docs/xeps.md).
 
