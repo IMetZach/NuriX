@@ -1,52 +1,44 @@
-# nurix
+# NuriX
 
-**NuriX** — XMPP in the neon rain.
+XMPP in the neon rain.
 
-A modern XMPP (Jabber) terminal client written in pure Go. Part of the [NuriNet](https://gitlab.com/nurinet) suite.
+NuriX is the Jabber client in the [NuriNet](https://github.com/IMetZach/NuriNet) suite. Your people and your rooms sit in one list. The conversation sits beside them. You stay in the terminal.
 
-## Features (Phase 7)
+Say it *NOO-rix*.
 
-- Bubble Tea TUI: roster (+ rooms), chat buffer, status bar
-- VSCode-style Command Palette (`Ctrl+P`)
-- XDG config under `~/.config/nurix/`
-- Own presence (available/away/xa/dnd) + status text; unread roster badges
-- 1:1 messaging with carbons, receipts, chat states, corrections, markers
-- MUC join/leave, invites (send/receive), subjects; PEP bookmarks + auto-join
-- MAM history + RSM “Fetch More History”; MUC MAM + self-ping
-- MUC roster: single room entry, nick attribution, participant list
-- Occupant IDs, Last Activity, Attention, PEP mood, PEP/vcard avatars
-- Message styling (XEP-0393) and consistent nick colors (XEP-0392)
-- Ad-hoc commands, local SQLite search
-- **OMEMO 2** for 1:1 and non-anonymous MUC; **OX (OpenPGP)** secondary for 1:1
-- Entity Capabilities (XEP-0115); Jingle call detection (status only)
-- Keepalive ping + auto-reconnect backoff; software version + entity time
+## What you can do
 
-See [docs/xeps.md](docs/xeps.md) for the supported XEP list.
+See who is available, away, or busy, and set that for yourself, with a short status if you want one. A mark on the roster shows a conversation you have not read.
 
-## Install / Build
+One-to-one chat follows you to your other signed-in clients. You can see when someone is typing, when a message was received, and when you correct a line you already sent.
 
-See [BUILD.md](BUILD.md).
+Rooms have a topic, a list of people, and a color that stays put for each nickname. You can join, leave, invite someone, and return to rooms you have bookmarked.
+
+Older messages are there when you ask for them. Search looks through what this computer has already kept. Messages can use simple styling, like emphasis. You can set a mood, and you can see the pictures people use as avatars. A server that offers ad-hoc commands can be driven from here too.
+
+One-to-one chats, and rooms where people are not anonymous, can be encrypted on this device. OpenPGP is a second choice for one-to-one conversations. The app can tell you a call is happening. It does not join the call.
+
+Press `Ctrl+P` for the command palette. Every action lives there.
+
+The protocol list, for anyone who wants the XEP names, is [docs/xeps.md](docs/xeps.md).
+
+## The rest of the suite
+
+NuriX is one app in NuriNet. The others, including the ones still on the way, are introduced on the [NuriNet page](https://github.com/IMetZach/NuriNet).
+
+Questions and ideas about NuriX belong with the rest of the suite. Use [Discussions on NuriNet](https://github.com/IMetZach/NuriNet/discussions).
+
+## Try it
 
 ```bash
 make build
 ./bin/nurix
 ```
 
-## Configuration
+The longer build notes are in [BUILD.md](BUILD.md).
 
-Copy [configs/example.toml](configs/example.toml) to `~/.config/nurix/config.toml`.
+Copy [configs/example.toml](configs/example.toml) to `~/.config/nurix/config.toml` when you want the account filled in. NuriX asks for the password when it connects. You can also pass it as `NURIX_PASSWORD`. It is not written into the config file.
 
-Password is prompted at connect time, or set via `NURIX_PASSWORD`.
+Shared themes may live in `~/.config/nuri/themes/`. The built-in theme is monokai-neon.
 
-Shared NuriNet themes may live in `~/.config/nuri/themes/`.
-
-## NuriNet conventions
-
-- Go TUI + Command Palette
-- XDG Base Directory layout
-- Default theme: `monokai-neon`
-- Suite docs: naming bible (suite-level)
-
-## License note
-
-OMEMO uses `github.com/jim-ww/omemo-go` (GPL-3.0-or-later). Distributing nurix binaries that link this package requires GPL-compatible licensing for the combined work.
+NuriX is free software. Encryption uses `github.com/jim-ww/omemo-go` (GPL-3.0-or-later), so a build that includes it stays under a GPL-compatible license.
