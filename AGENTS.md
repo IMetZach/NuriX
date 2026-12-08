@@ -10,7 +10,7 @@
 
 ## Conventions
 
-- Go version: the `go` line in `go.mod` is the same in every NuriNet module (NuriX, LibNuri, NuriMat). Never bump it in this repository alone. The rule and the update procedure are in [conventions.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/conventions.md#go-version)
+- Go version: the `go` line in `go.mod` is major.minor only (never a patch) and the same in every NuriNet module (NuriX, LibNuri, NuriMat). Do not add a `toolchain` line. Never bump it in this repository alone. CI builds with `GOTOOLCHAIN=local`. The rule and the update procedure are in [conventions.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/conventions.md#go-version)
 - Language: Go
 - TUI: Charm Bubble Tea + Bubbles + Lip Gloss
 - XMPP: mellium.im/xmpp

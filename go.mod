@@ -1,9 +1,9 @@
 module github.com/IMetZach/NuriX
 
-go 1.27.4
+go 1.27
 
 require (
-	github.com/IMetZach/LibNuri v0.0.0-20261128200059-9d1b26bf2aea
+	github.com/IMetZach/LibNuri v0.0.0-20261208031823-3cafa0562582
 	github.com/ProtonMail/go-crypto v1.5.1
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
