@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go at the version in the `go` line of `go.mod`. `GOTOOLCHAIN=auto` fetches it. That line matches every NuriNet module; see [conventions.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/conventions.md#go-version)
+- Go at the major.minor version in the `go` line of `go.mod` (for example `go 1.27`, never a patch). Install that toolchain locally; packaging and CI use `GOTOOLCHAIN=local` and must not download one. That line matches every NuriNet module; see [conventions.md](https://github.com/IMetZach/NuriMeta/blob/main/docs/conventions.md#go-version)
 - A terminal that supports ANSI colors
 
 ## Build

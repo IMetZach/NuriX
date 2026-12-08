@@ -1,7 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/IMetZach/LibNuri v0.0.0-20261128200059-9d1b26bf2aea h1:LEtts7VTGCN+5UhbjSQqAGw+5ZH7GnF/Mv0O8TAYoqo=
-github.com/IMetZach/LibNuri v0.0.0-20261128200059-9d1b26bf2aea/go.mod h1:JRsJPPiuBRgaOm9oRntLu8nnVVx/qLQmqqG2nEsjNSY=
+github.com/IMetZach/LibNuri v0.0.0-20261208031823-3cafa0562582 h1:pvxO1h8FdnrbJc2NhHbHs4xYAA/o8AIGfFpiwi+mhvU=
+github.com/IMetZach/LibNuri v0.0.0-20261208031823-3cafa0562582/go.mod h1:NHDCRlHw0hUNpEP63sC+DSRQuETBai5a+Zqm79NFSmU=
 github.com/ProtonMail/go-crypto v1.5.1 h1:pTrLDQHyOT8y3DFYIpijgPBTw/7E2GLMimutvOlceuE=
 github.com/ProtonMail/go-crypto v1.5.1/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=
