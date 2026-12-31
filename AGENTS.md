@@ -19,6 +19,7 @@
 - Logging: `log/slog` under XDG state
 - Command Palette: `Ctrl+P` — the registry is `github.com/IMetZach/LibNuri/command`. This app registers its own commands.
 - Default theme: `monokai-neon`
+- Changelog: `CHANGELOG.md` is a running log. Update it in the same change that lands a notable difference. See [Changelog](#changelog).
 
 ## Layout
 
@@ -41,6 +42,18 @@ Feature files in `internal/xmpp` (`caps.go`, `muc.go`, `mam.go`, `presence.go`, 
 ## Shared libraries
 
 Keep reusable helpers in `internal/` until a package moves to [LibNuri](https://github.com/IMetZach/LibNuri). Do not extract a package while adding a feature. LibNuri already holds the palette registry (`command`), the theme type and loader with the embedded `monokai-neon` palette (`theme`), and the XDG directory helpers (`xdg`). `make build` stamps `VERSION` into the binary with `-ldflags -X`; the binary falls back to reading the file.
+
+## Changelog
+
+`CHANGELOG.md` is the running log of notable changes. Keep it by hand. Do not generate it from the git log, and do not add a workflow that writes, replaces, or formats it. CI currently has only `.github/workflows/test.yml`, which reads the tree and does not touch this file.
+
+- Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): `Unreleased` at the top, newest heading first, ISO 8601 dates, and compare links at the bottom.
+- Group each heading with `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, and `Security`. Leave out a type that has no entry.
+- Versions are `YY.MM` or `YY.MM.P` from `VERSION`. Do not prefix `v`. This repository does not use Semantic Versioning.
+- Put the notable difference in `Unreleased` in the same change. A docs-only or build-only change that a user or packager would notice belongs there too.
+- A release moves those `Unreleased` bullets under a new version heading dated that day, updates `VERSION` in the same change, and rewrites the compare links. Do not tag unless asked.
+- NuriX has no tags yet, so the compare links use commit SHAs. After a tag exists, switch the matching link to that tag and keep the range.
+- History before this file existed is already recorded. Do not drop those headings.
 
 ## Naming
 

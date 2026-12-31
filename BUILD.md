@@ -32,7 +32,7 @@ make test-prosody
 
 `make test-integration` runs the same test against a server you already have. It is skipped unless `NURIX_INTEGRATION=1`, with `NURIX_TEST_JID` and `NURIX_TEST_PASSWORD` set, and `NURIX_TEST_MUC` for the room check.
 
-GitHub Actions runs the unit tests on Linux and macOS and this integration test against Prosody on every push and pull request (`.github/workflows/test.yml`).
+GitHub Actions runs the unit tests on Linux and macOS and this integration test against Prosody on every push and pull request (`.github/workflows/test.yml`). That workflow does not write `CHANGELOG.md`. Keep the changelog by hand; the running-log rules are in [AGENTS.md](AGENTS.md#changelog).
 
 ## Development
 
