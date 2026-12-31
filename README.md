@@ -24,7 +24,7 @@ Press `Ctrl+P` for the command palette and `?` for every key. `Ctrl+K` jumps to 
 
 Turn the URL grabber on for a chat and its links are saved, one file per chat, under `~/NuriNet/NuriX`. Save message writes the selected message to a file in the same place. Both stay off until you ask.
 
-The protocol list, for anyone who wants the XEP names, is [docs/xeps.md](docs/xeps.md).
+The protocol list, for anyone who wants the XEP names, is [docs/xeps.md](docs/xeps.md). What changed, newest first, is [CHANGELOG.md](CHANGELOG.md).
 
 ## For agents
 
